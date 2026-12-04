@@ -75,6 +75,8 @@ class Telemetry:
             conn.execute("CREATE INDEX IF NOT EXISTS request_timestamp ON model_requests(timestamp)")
 
             columns = {column[1] for column in conn.execute("PRAGMA table_info(model_requests)")}
+            if "gateway_request_id" not in columns:
+                conn.execute("ALTER TABLE model_requests ADD COLUMN gateway_request_id INTEGER")
             for field in DIMENSIONS:
                 if field not in columns:
                     conn.execute(f"ALTER TABLE model_requests ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
@@ -130,7 +132,7 @@ class Telemetry:
             row["evidence"] = json.loads(row["evidence"])
         return rows
 
-    def record(self, provider, model, outcome, latency_ms, usage=(None, None), upstream_status=None, labels=None):
+    def record(self, provider, model, outcome, latency_ms, usage=(None, None), upstream_status=None, labels=None, gateway_request_id=None):
         labels = labels or {}
         rates = self.rates.get((provider, model))
         estimated_micros = None
@@ -140,11 +142,11 @@ class Telemetry:
             conn.execute("""
                 INSERT INTO model_requests
                 (timestamp, provider, model, outcome, latency_ms, input_tokens,
-                 output_tokens, estimated_micros, upstream_status, team, project, workload)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 output_tokens, estimated_micros, upstream_status, team, project, workload, gateway_request_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (datetime.now(timezone.utc).isoformat(), provider, model, outcome,
                   latency_ms, *usage, estimated_micros, upstream_status,
-                  *(labels.get(field, "") for field in DIMENSIONS)))
+                  *(labels.get(field, "") for field in DIMENSIONS), gateway_request_id))
 
         return estimated_micros
 

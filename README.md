@@ -133,3 +133,41 @@ Open **Get started** or use **Send test request** in the Playground. The local
 test needs no credentials and makes no external call. Its record appears in
 **Request log → Test requests**. These records are excluded from live usage,
 cost estimates, anomalies, invoice reconciliation, and budgets.
+
+## Agents and the local gateway
+
+Create a JSON route file and set `RELAYPLANE_GATEWAY_ROUTES` to its path before
+starting the server. A route names its provider, model, and the environment
+variable containing its provider credential. Configure provider-specific
+fields as needed. Azure uses `resource`, AWS uses `region`, and Google Cloud
+uses `region` and `project`.
+
+```json
+{
+  "support": {
+    "provider": "openai",
+    "model": "replace-with-your-model-id",
+    "credential_env": "OPENAI_API_KEY"
+  }
+}
+```
+
+Open **Agents & gateway**, register an agent, assign its route, and copy its
+key. The key is shown only when issued. Rotating or revoking it invalidates the
+prior key. Agent keys are stored as hashes, and provider credentials stay in
+the server environment.
+
+For example, on Windows PowerShell, put the issued key in
+`RELAYPLANE_AGENT_KEY` and run:
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:3000/api/gateway/run `
+  -Method Post -Headers @{ Authorization = "Bearer $env:RELAYPLANE_AGENT_KEY" } `
+  -ContentType "application/json" -Body '{"prompt":"Summarize this in one sentence."}'
+```
+
+Each admitted call reserves one request from both UTC quotas before inference.
+Failed provider calls also count. Quota denials return HTTP 429 and appear in
+the gateway audit. FinOps continues to show estimated spend and advisory USD
+budgets. The gateway enforces request-count quotas. The app binds to loopback
+and assumes a trusted local operator for key management.

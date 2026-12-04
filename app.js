@@ -5,7 +5,7 @@ const providers = {
   anthropic: {name:"Anthropic", service:"Claude API", logo:"A", color:"#923e29", bg:"#fbe9e0", description:"Run Claude models using your Anthropic API account.", fields:[["model","Claude model ID","Enter your Claude model ID"]], credential:"Anthropic API key"},
   openai: {name:"OpenAI", service:"OpenAI API", logo:"◎", color:"#11644e", bg:"#e0f4ee", description:"Run models directly through the OpenAI Responses API.", fields:[["model","OpenAI model ID","Enter your OpenAI model ID"]], credential:"OpenAI API key"}
 };
-const sections = {overview:"Overview","get-started":"Get started",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",optimizer:"Optimizer",guide:"Connection guide"};
+const sections = {overview:"Overview","get-started":"Get started",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",optimizer:"Optimizer",gateway:"Agents & gateway",guide:"Connection guide"};
 let connections = {};
 let activity = [];
 let currentProvider;
@@ -175,11 +175,12 @@ async function loadRequests(form, before) {
       status.textContent = "No requests match these filters.";
       return;
     }
-    if (!before) results.innerHTML = '<table><thead><tr><th>Time</th><th>Provider / model</th><th>Attribution</th><th>Outcome</th><th>Latency</th><th>Input tokens</th><th>Output tokens</th><th>Est. cost</th></tr></thead><tbody></tbody></table>';
+    if (!before) results.innerHTML = '<table><thead><tr><th>Time</th><th>Gateway ID</th><th>Provider / model</th><th>Attribution</th><th>Outcome</th><th>Latency</th><th>Input tokens</th><th>Output tokens</th><th>Est. cost</th></tr></thead><tbody></tbody></table>';
     const body = results.querySelector("tbody");
     for (const row of report.requests) {
       const cells = [
         new Date(row.timestamp).toLocaleString(),
+        row.gateway_request_id ?? "—",
         `${providers[row.provider]?.name ?? "Local test"} / ${row.model}`,
         Object.keys(attribution).filter(key => row[key]).map(key => `${attribution[key]}: ${row[key]}`).join(" · ") || "Unassigned",
         row.outcome === "success" ? "Success" : row.upstream_status ? `Error · HTTP ${row.upstream_status}` : "Error",
@@ -376,7 +377,7 @@ function setupFinops() {
   };
   refresh();
 }
-const views = {overview,"get-started":getStarted,"demo-requests":()=>requestPage(true),providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,optimizer:optimizerPage,guide};
+const views = {overview,"get-started":getStarted,"demo-requests":()=>requestPage(true),providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,optimizer:optimizerPage,gateway:gatewayPage,guide};
 function currentPage() {
   const route = location.hash.slice(1);
   return Object.hasOwn(views, route) ? route : "overview";
@@ -414,6 +415,7 @@ function render(refresh = true) {
   }
   if (page === "finops") setupFinops();
   if (page === "optimizer") setupOptimizer();
+  if (page === "gateway") setupGateway();
   const runForm=main.querySelector("#run-form");
   if(runForm) {
     for (const [key, value] of Object.entries(runLabels)) runForm.elements[key].value = value;

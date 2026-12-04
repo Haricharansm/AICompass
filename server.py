@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from gateway import Gateway, GatewayDenied
 from finops import MONTH_PATTERN, parse_invoices
 from recommendations import rank_evidence
 from telemetry import DIMENSIONS, Telemetry, usage_counts
@@ -139,6 +140,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_host():
             return self.json(403, {"error": "Open the console using localhost or 127.0.0.1."})
         url = urlsplit(self.path)
+        if url.path == "/api/gateway":
+            try:
+                return self.json(200, self.server.gateway.inventory())
+            except sqlite3.Error:
+                return self.json(503, {"error": "Agent inventory is unavailable."})
         if url.path == "/api/spend":
             query = parse_qs(url.query)
             month = query.get("month", [datetime.now(timezone.utc).strftime("%Y-%m")])[0]
@@ -174,7 +180,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(200, {"connections": {name: item["model"] for name, item in self.session().items()}})
         files = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
                  "/app.js": ("app.js", "text/javascript"),
-                 "/optimizer.js": ("optimizer.js", "text/javascript")}
+                 "/optimizer.js": ("optimizer.js", "text/javascript"),
+                 "/governance.js": ("governance.js", "text/javascript")}
         if self.path not in files:
             return self.json(404, {"error": "Page not found."})
         name, kind = files[self.path]
@@ -187,7 +194,8 @@ class Handler(BaseHTTPRequestHandler):
         if origin and origin != f"http://{self.headers.get('Host')}":
             return self.json(403, {"error": "Request origin rejected."})
         if self.path not in {"/api/connect", "/api/disconnect", "/api/run", "/api/budgets", "/api/invoices",
-                             "/api/recommendations/rank", "/api/recommendations/approve", "/api/demo"}:
+                             "/api/recommendations/rank", "/api/recommendations/approve", "/api/demo",
+                             "/api/agents/register", "/api/agents/key", "/api/gateway/run"}:
             return self.json(404, {"error": "Endpoint not found."})
         if self.headers.get_content_type() != "application/json" or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
             return self.json(403, {"error": "Request origin rejected."})
@@ -198,6 +206,21 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Invalid request.")
+            if self.path == "/api/agents/register":
+                name, owner = cost_label(data.get("name", "")), cost_label(data.get("owner", ""))
+                route = data.get("route")
+                if not name or not owner or not isinstance(route, str):
+                    raise ValueError("Enter an agent name, owner, and route.")
+                key = self.server.gateway.register(name, owner, route, data.get("per_minute"), data.get("per_month"))
+                return self.json(201, {"key": key})
+            if self.path == "/api/agents/key":
+                identifier = data.get("id")
+                if type(identifier) is not int or not 0 < identifier < 2**53:
+                    raise ValueError("Invalid agent ID.")
+                key = self.server.gateway.change_key(identifier, data.get("action"))
+                return self.json(200, {"key": key})
+            if self.path == "/api/gateway/run":
+                return self.run_gateway(data)
             if self.path == "/api/demo":
                 if data:
                     raise ValueError("The demo uses a built-in test prompt.")
@@ -250,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
                 labels = {field: cost_label(data.get(field, "")) for field in DIMENSIONS}
                 return self.run_model(provider, config, prompt, labels)
             return self.json(200, result)
+        except GatewayDenied as error:
+            return self.json(error.status, {"error": str(error)})
         except sqlite3.Error:
             return self.json(503, {"error": "Could not save or load the local data."})
         except ValueError as error:
@@ -279,7 +304,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(503, {"error": "Could not save the monthly budget."})
         return self.json(200, {})
 
-    def run_model(self, provider, config, prompt, labels=None):
+    def run_gateway(self, data):
+        prompt = data.get("prompt")
+        if set(data) != {"prompt"} or not isinstance(prompt, str) or not 0 < len(prompt.strip()) <= 4000:
+            raise ValueError("Provide a prompt between 1 and 4,000 characters.")
+
+        def prepare_route(route):
+            key = os.environ.get(route["credential_env"], "")
+            if not re.fullmatch(r"[!-~]{1,8192}", key):
+                raise GatewayDenied(503, "The route credential is unavailable.")
+            return {**route, "credential": key}
+
+        agent, config, request_id = self.server.gateway.admit(self.headers.get("Authorization", ""), prepare_route)
+        if agent is None:
+            return self.json(429, {"error": config})
+        labels = {"team": agent["owner"], "workload": f"Agent {agent['id']} · {agent['name']}"}
+        return self.run_model(config["provider"], config, prompt, labels, gateway_id=request_id)
+
+    def run_model(self, provider, config, prompt, labels=None, gateway_id=None):
         started = time.monotonic()
         outcome, upstream_status, usage = "success", None, (None, None)
         status = 200
@@ -299,11 +341,17 @@ class Handler(BaseHTTPRequestHandler):
         estimated_micros = None
         try:
             estimated_micros = self.server.telemetry.record(
-                provider, config["model"], outcome, elapsed, usage, upstream_status, labels
+                provider, config["model"], outcome, elapsed, usage, upstream_status, labels, gateway_id
             )
         except sqlite3.Error:
             # Keep the completed model response available if the local disk fails.
             result["telemetry_warning"] = "The request ran, but its telemetry could not be saved."
+        if gateway_id is not None:
+            result["gateway_request_id"] = gateway_id
+            try:
+                self.server.gateway.finish(gateway_id, status)
+            except sqlite3.Error:
+                result["audit_warning"] = "The gateway could not save the final request status."
         result["measurement"] = {"model": config["model"], "latency_ms": elapsed,
                                  "estimated_micros": estimated_micros}
         return self.json(status, result)
@@ -313,10 +361,12 @@ if __name__ == "__main__":
     try:
         telemetry = Telemetry(os.environ.get("RELAYPLANE_DB", ROOT / "data" / "telemetry.sqlite3"),
                               os.environ.get("RELAYPLANE_PRICES"))
+        gateway = Gateway(telemetry.path, os.environ.get("RELAYPLANE_GATEWAY_ROUTES"), PROVIDERS)
     except (OSError, ValueError, sqlite3.Error) as error:
         raise SystemExit(f"Unable to initialize telemetry: {error}") from None
     with ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PORT", "3000"))), Handler) as server:
         server.telemetry = telemetry
+        server.gateway = gateway
         print(f"Relayplane is running at http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
