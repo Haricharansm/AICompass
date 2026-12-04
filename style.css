@@ -27,3 +27,12 @@ dialog{border:1px solid var(--border);border-radius:16px;padding:24px;width:min(
 .spend-controls{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-bottom:12px}
 .spend-controls>div{min-width:145px}
 .budgets-panel{margin-top:16px}
+
+.optimizer-candidates{margin:14px 0 0;padding:8px 12px 12px;border:1px solid var(--border);border-radius:8px}
+.optimizer-candidates label{margin:4px 0;font-weight:400}
+.optimizer-candidates input{width:auto}
+.optimizer-details{margin-top:12px}
+.optimizer-details details{padding:8px 0;border-bottom:1px solid var(--border)}
+#optimizer-recommendation{font-weight:700;color:var(--ink)}
+#optimizer-form textarea{font-family:monospace}
+#optimizer-form .actions{margin-top:12px}

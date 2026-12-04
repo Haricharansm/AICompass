@@ -101,6 +101,8 @@ class Telemetry:
                   latency_ms, *usage, estimated_micros, upstream_status,
                   *(labels.get(field, "") for field in DIMENSIONS)))
 
+        return estimated_micros
+
     def report(self, days, provider="", outcome="", model="", before=None):
         today = datetime.now(timezone.utc).date()
         dates = [(today - timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]

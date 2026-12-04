@@ -82,3 +82,21 @@ Add a recurring monthly budget for the workspace or an exact team, project, or
 workload label. The FinOps page flags spend at 80% and 100% of the limit. It
 also flags incomplete pricing coverage. Budgets are advisory and use local
 estimates. The current recurring budget applies to the month being viewed.
+
+## Optimizer
+
+Connect at least two providers and open **Optimizer**. Select the configured
+models and enter 1 to 10 JSON test cases, each with a `prompt` and an
+`expected` string. A response passes if it contains the expected string,
+ignoring case. Write cases with distinct expected strings that match your
+workload. Each evaluation sends every case to every selected model and can
+incur provider charges.
+
+Set a minimum pass rate. Candidates must complete every case without a provider
+error and meet that floor. Among eligible candidates, the recommendation uses
+lowest estimated cost when all eligible runs have prices. Otherwise it uses
+lowest average latency. The evaluation never changes provider routing.
+
+Evaluation results are held in the browser tab. Each model call contributes
+metadata to the request log and FinOps under the **Optimizer evaluation**
+workload. Prompts and responses stay out of the telemetry database.

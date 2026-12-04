@@ -166,7 +166,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/connections":
             return self.json(200, {"connections": {name: item["model"] for name, item in self.session().items()}})
         files = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-                 "/app.js": ("app.js", "text/javascript")}
+                 "/app.js": ("app.js", "text/javascript"),
+                 "/optimizer.js": ("optimizer.js", "text/javascript")}
         if self.path not in files:
             return self.json(404, {"error": "Page not found."})
         name, kind = files[self.path]
@@ -204,13 +205,16 @@ class Handler(BaseHTTPRequestHandler):
                 stored.pop(provider, None)
                 result = {}
             else:
-                if provider not in stored:
+                config = stored.get(provider)
+                if config is None:
                     raise ValueError("Connect this provider first.")
+                if "expected_model" in data and data["expected_model"] != config["model"]:
+                    raise ValueError("The configured model changed. Start the evaluation again.")
                 prompt = data.get("prompt")
                 if not isinstance(prompt, str) or not 0 < len(prompt.strip()) <= 4000:
                     raise ValueError("Enter between 1 and 4,000 characters.")
                 labels = {field: cost_label(data.get(field, "")) for field in DIMENSIONS}
-                return self.run_model(provider, stored[provider], prompt, labels)
+                return self.run_model(provider, config, prompt, labels)
             return self.json(200, result)
         except ValueError as error:
             message = str(error) if type(error) is ValueError else "Invalid JSON or provider response."
@@ -256,11 +260,16 @@ class Handler(BaseHTTPRequestHandler):
             result = {"error": "The provider request failed or returned an invalid response."}
 
         elapsed = round((time.monotonic() - started) * 1000)
+        estimated_micros = None
         try:
-            self.server.telemetry.record(provider, config["model"], outcome, elapsed, usage, upstream_status, labels)
+            estimated_micros = self.server.telemetry.record(
+                provider, config["model"], outcome, elapsed, usage, upstream_status, labels
+            )
         except sqlite3.Error:
             # Keep the completed model response available if the local disk fails.
             result["telemetry_warning"] = "The request ran, but its telemetry could not be saved."
+        result["measurement"] = {"model": config["model"], "latency_ms": elapsed,
+                                 "estimated_micros": estimated_micros}
         return self.json(status, result)
 
 

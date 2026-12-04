@@ -5,7 +5,7 @@ const providers = {
   anthropic: {name:"Anthropic", service:"Claude API", logo:"A", color:"#923e29", bg:"#fbe9e0", description:"Run Claude models using your Anthropic API account.", fields:[["model","Claude model ID","Enter your Claude model ID"]], credential:"Anthropic API key"},
   openai: {name:"OpenAI", service:"OpenAI API", logo:"◎", color:"#11644e", bg:"#e0f4ee", description:"Run models directly through the OpenAI Responses API.", fields:[["model","OpenAI model ID","Enter your OpenAI model ID"]], credential:"OpenAI API key"}
 };
-const sections = {overview:"Overview",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",guide:"Connection guide"};
+const sections = {overview:"Overview",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",optimizer:"Optimizer",guide:"Connection guide"};
 let connections = {};
 let activity = [];
 let currentProvider;
@@ -292,7 +292,7 @@ function setupFinops() {
   };
   refresh();
 }
-const views = {overview,providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,guide};
+const views = {overview,providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,optimizer:optimizerPage,guide};
 function currentPage() {
   const route = location.hash.slice(1);
   return Object.hasOwn(views, route) ? route : "overview";
@@ -327,6 +327,7 @@ function render(refresh = true) {
     loadRequests(requestForm);
   }
   if (page === "finops") setupFinops();
+  if (page === "optimizer") setupOptimizer();
   const runForm=main.querySelector("#run-form");
   if(runForm) {
     for (const [key, value] of Object.entries(runLabels)) runForm.elements[key].value = value;
@@ -339,7 +340,11 @@ function render(refresh = true) {
 async function api(action,body) {
   const response=await fetch(`/api/${action}`,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{});
   const data=await response.json();
-  if(!response.ok) throw new Error([data.error || "Request failed.", data.telemetry_warning].filter(Boolean).join(" "));
+  if(!response.ok) {
+    const error = new Error([data.error || "Request failed.", data.telemetry_warning].filter(Boolean).join(" "));
+    error.measurement = data.measurement;
+    throw error;
+  }
   return data;
 }
 function record(title) {
@@ -414,5 +419,5 @@ window.addEventListener("hashchange",()=>render());
 render();
 api("connections").then(data=>{
   connections=data.connections;
-  if (["overview", "providers", "playground"].includes(currentPage())) render(false);
+  if (["overview", "providers", "playground", "optimizer"].includes(currentPage())) render(false);
 }).catch(()=>{});
