@@ -152,6 +152,8 @@ class Telemetry:
         today = datetime.now(timezone.utc).date()
         dates = [(today - timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
         where = "timestamp >= ? AND timestamp < ?"
+        if not provider:
+            where += " AND provider <> 'demo'"
         params = [dates[0], (today + timedelta(days=1)).isoformat()]
         for field, value in (("provider", provider), ("outcome", outcome)):
             if value:
@@ -207,11 +209,11 @@ class Telemetry:
             conn.execute("BEGIN")
             totals = dict(conn.execute(f"""
                 SELECT {totals_query} FROM model_requests
-                WHERE timestamp >= ? AND timestamp < ?
+                WHERE timestamp >= ? AND timestamp < ? AND provider <> 'demo'
             """, period).fetchone())
             groups = [dict(row) for row in conn.execute(f"""
                 SELECT {dimension} AS label, {totals_query} FROM model_requests
-                WHERE timestamp >= ? AND timestamp < ? GROUP BY {dimension}
+                WHERE timestamp >= ? AND timestamp < ? AND provider <> 'demo' GROUP BY {dimension}
                 ORDER BY estimated_micros DESC, label
             """, period)]
             budgets = []
@@ -224,7 +226,7 @@ class Telemetry:
                         continue
                     actual = conn.execute(f"""
                         SELECT {totals_query} FROM model_requests
-                        WHERE timestamp >= ? AND timestamp < ? AND {scope} = ?
+                        WHERE timestamp >= ? AND timestamp < ? AND provider <> 'demo' AND {scope} = ?
                     """, (*period, label)).fetchone()
                 cost = actual["estimated_micros"]
                 ratio = (cost or 0) / (limit * 10000)
@@ -239,12 +241,12 @@ class Telemetry:
                 budgets.append(dict(budget) | dict(actual) | {"status": status})
             estimates = {row["provider"]: dict(row) for row in conn.execute(f"""
                 SELECT provider, {totals_query} FROM model_requests
-                WHERE timestamp >= ? AND timestamp < ? GROUP BY provider
+                WHERE timestamp >= ? AND timestamp < ? AND provider <> 'demo' GROUP BY provider
             """, period)}
             billed = dict(conn.execute("SELECT provider, billed_micros FROM provider_invoices WHERE month = ?", (month,)))
             daily = {row["day"]: dict(row) for row in conn.execute(f"""
                 SELECT substr(timestamp, 1, 10) AS day, {totals_query} FROM model_requests
-                WHERE timestamp >= ? AND timestamp < ? GROUP BY day
+                WHERE timestamp >= ? AND timestamp < ? AND provider <> 'demo' GROUP BY day
             """, ((start - timedelta(days=7)).isoformat(), end.isoformat()))}
         reconciliation = []
         for provider in sorted(estimates.keys() | billed.keys()):

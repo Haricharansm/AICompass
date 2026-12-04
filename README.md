@@ -126,3 +126,10 @@ operator and stores the approval timestamp.
 Model calls contribute metadata to the request log and FinOps under the
 workload name. Prompts, expected strings, and model responses stay out of the
 database.
+
+## First-run checks
+
+Open **Get started** or use **Send test request** in the Playground. The local
+test needs no credentials and makes no external call. Its record appears in
+**Request log → Test requests**. These records are excluded from live usage,
+cost estimates, anomalies, invoice reconciliation, and budgets.

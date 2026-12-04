@@ -40,3 +40,10 @@ dialog{border:1px solid var(--border);border-radius:16px;padding:24px;width:min(
 #invoice-form{margin-top:10px}
 #saved-recommendations details{padding:10px 0;border-top:1px solid var(--border)}
 #saved-recommendations button{margin-top:10px}
+
+.onboarding-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.onboarding-card{padding:22px}
+.onboarding-card .actions{margin-top:14px}
+[data-demo-status]:empty{display:none}
+[data-demo-status] a{margin-left:6px}
+@media(max-width:620px){.onboarding-grid{grid-template-columns:1fr}}

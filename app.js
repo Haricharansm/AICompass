@@ -5,7 +5,7 @@ const providers = {
   anthropic: {name:"Anthropic", service:"Claude API", logo:"A", color:"#923e29", bg:"#fbe9e0", description:"Run Claude models using your Anthropic API account.", fields:[["model","Claude model ID","Enter your Claude model ID"]], credential:"Anthropic API key"},
   openai: {name:"OpenAI", service:"OpenAI API", logo:"◎", color:"#11644e", bg:"#e0f4ee", description:"Run models directly through the OpenAI Responses API.", fields:[["model","OpenAI model ID","Enter your OpenAI model ID"]], credential:"OpenAI API key"}
 };
-const sections = {overview:"Overview",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",optimizer:"Optimizer",guide:"Connection guide"};
+const sections = {overview:"Overview","get-started":"Get started",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",optimizer:"Optimizer",guide:"Connection guide"};
 let connections = {};
 let activity = [];
 let currentProvider;
@@ -44,7 +44,7 @@ function overview() {
   const spend = priced ? usd.format(totals.estimated_micros / 1e6) : "—";
   const rate = requests ? (totals.successes * 100 / requests).toFixed(1) + "%" : "—";
   return `<section class="hero"><div class="hero-copy"><h1>AI control plane</h1><p>Connect your model providers and observe inference from one workspace.</p>
-  <div class="actions"><a href="#providers" class="button primary">Connect a provider</a><a href="#playground" class="button subtle">Open playground</a></div></div><div class="hero-art" aria-hidden="true"><span>◈</span></div></section>
+  <div class="actions"><a href="#providers" class="button primary">Connect a provider</a><a href="#get-started" class="button subtle">Get started</a></div></div><div class="hero-art" aria-hidden="true"><span>◈</span></div></section>
   <div class="section-head"><h2>Workspace overview</h2><select id="range" aria-label="Overview date range"><option value="7" ${days===7?"selected":""}>7 days</option><option value="30" ${days===30?"selected":""}>30 days</option></select></div>
   <section class="stats" aria-label="Workspace metrics">
   ${stat("Model requests",loaded?number.format(requests):"—","Playground runs","≋")}
@@ -83,9 +83,40 @@ function providerPage() {
   return pageHead("Providers","Connect the cloud and model accounts your workspace uses.",'<a class="button" href="#guide">Connection guide</a>') +
     `<section class="provider-grid">${Object.entries(providers).map(([id,p])=>`<article class="card provider-card"><div class="card-head">${logo(id)}${badge(id)}</div><div><h2>${p.name}</h2><small>${p.service}</small></div><p>${p.description}</p><button class="button ${connections[id]?"":"primary"}" type="button" data-connect="${id}">${connections[id]?"Manage connection":"Connect"}</button></article>`).join("")}</section>`;
 }
+function getStarted() {
+  const count = Object.keys(connections).length;
+  return pageHead("Get started", "Verify your local setup, connect a model, and track what it costs.") +
+    `<div class="onboarding-grid">
+      <section class="card onboarding-card">
+        <h2>Verify the request log</h2>
+        <p>Run a built-in test. It uses no provider credentials and stays out of live spend metrics.</p>
+        <div class="actions"><button class="button primary" type="button" data-demo-run>Send test request</button>
+        <a class="button" href="#demo-requests">View test requests</a></div>
+        <p data-demo-status role="status"></p>
+      </section>
+      <section class="card onboarding-card">
+        <h2>Connect your first model</h2>
+        <p>Configure a provider credential and choose the model or deployment you want to call.</p>
+        <p><strong>${count} of 5 providers connected</strong></p>
+        <div class="actions"><a class="button" href="#providers">Manage providers</a><a class="button" href="#playground">Open Playground</a></div>
+      </section>
+      <section class="card onboarding-card">
+        <h2>Track spend</h2>
+        <p>Label Playground requests by team, project, or workload. Add a monthly budget and review pricing coverage in FinOps.</p>
+        <div class="actions"><a class="button" href="#finops">Open FinOps</a></div>
+      </section>
+      <section class="card onboarding-card">
+        <h2>Compare models</h2>
+        <p>Connect at least two providers to evaluate the same prompts against your quality and latency requirements.</p>
+        <div class="actions"><a class="button" href="#optimizer">Open Optimizer</a></div>
+      </section>
+    </div>`;
+}
 function playground() {
   const options = Object.keys(connections).map(id=>`<option value="${id}">${providers[id].name}</option>`).join("");
-  return pageHead("Playground","Send a prompt to one of your connected models.") + (!options
+  return pageHead("Playground","Send a prompt to a connected model or verify the request log with a local test.",
+    '<div class="actions"><button class="button" type="button" data-demo-run>Send test request</button><a class="button" href="#optimizer">Compare models</a></div>') +
+    '<p data-demo-status role="status"></p>' + (!options
     ? '<section class="card"><h2>Connect a provider first</h2><p>Once a provider is connected, you can run prompts using the configured model.</p><a class="button primary" href="#providers">View providers</a></section>'
     : `<div class="play-grid"><form class="card" id="run-form"><h2>New request</h2><label for="run-provider">Provider</label><select id="run-provider" name="provider">${options}</select><p><small id="run-model"></small></p><details class="attribution-fields"><summary>Cost attribution</summary>
       ${Object.entries(attribution).map(([key, label]) => `<label for="run-${key}">${label} (optional)</label><input id="run-${key}" name="${key}" maxlength="80">`).join("")}
@@ -102,14 +133,18 @@ function guide() {
     `<div class="guide">${Object.values(providers).map(p=>`<section class="card"><h2>${p.name}</h2><p>Use a ${p.credential} and provide the ${p.fields.map(f=>f[1].toLowerCase()).join(", ")}.</p><small>${p.metered?"Connection testing sends a short prompt and may incur charges.":"Connection testing checks API access. Run a prompt to verify access to the selected model."}</small></section>`).join("")}
     <section class="card"><h2>Session credentials</h2><p>Credentials stay in server memory and expire after an hour of inactivity or a server restart. Disconnect a provider to remove its credential immediately.</p></section></div>`;
 }
-function requestPage() {
+function requestPage(demo = false) {
   const options = Object.entries(providers).map(([id, provider]) =>
     `<option value="${id}" ${filters.provider === id ? "selected" : ""}>${provider.name}</option>`).join("");
-  return pageHead("Request log", "Inspect Playground requests, provider errors, and reported token usage.") +
+  return pageHead(demo ? "Test requests" : "Request log",
+    demo ? "Inspect local onboarding tests. Live usage and billing exclude these requests."
+      : "Inspect model requests, provider errors, and reported token usage.",
+    demo ? '<a class="button" href="#requests">Live request log</a>' : '<a class="button" href="#demo-requests">Test requests</a>') +
     `<section class="card">
       <form id="request-filters" class="request-filters">
         <div><label for="request-days">Date range</label><select name="days" id="request-days"><option value="7">7 days</option><option value="30">30 days</option></select></div>
-        <div><label for="request-provider">Provider</label><select name="provider" id="request-provider"><option value="">All providers</option>${options}</select></div>
+        ${demo ? '<input type="hidden" name="provider" value="demo">' :
+          `<div><label for="request-provider">Provider</label><select name="provider" id="request-provider"><option value="">All providers</option>${options}</select></div>`}
         <div><label for="request-outcome">Outcome</label><select name="outcome" id="request-outcome"><option value="">All outcomes</option><option value="success">Success</option><option value="error">Error</option></select></div>
         <div><label for="request-model">Model</label><input name="model" id="request-model" maxlength="250" placeholder="Search model IDs"></div>
         <button class="button primary">Apply filters</button>
@@ -125,9 +160,11 @@ async function loadRequests(form, before) {
   const more = main.querySelector("#more-requests");
   if (!before) {
     results.replaceChildren();
-    Object.assign(filters, Object.fromEntries(new FormData(form)));
+    const values = Object.fromEntries(new FormData(form));
+    if (values.provider !== "demo") Object.assign(filters, values);
+    form.requestFilters = values;
   }
-  const query = new URLSearchParams(filters);
+  const query = new URLSearchParams(form.requestFilters);
   if (before) query.set("before", before);
   for (const control of form.elements) control.disabled = true;
   more.hidden = true;
@@ -143,7 +180,7 @@ async function loadRequests(form, before) {
     for (const row of report.requests) {
       const cells = [
         new Date(row.timestamp).toLocaleString(),
-        `${providers[row.provider].name} / ${row.model}`,
+        `${providers[row.provider]?.name ?? "Local test"} / ${row.model}`,
         Object.keys(attribution).filter(key => row[key]).map(key => `${attribution[key]}: ${row[key]}`).join(" · ") || "Unassigned",
         row.outcome === "success" ? "Success" : row.upstream_status ? `Error · HTTP ${row.upstream_status}` : "Error",
         `${number.format(row.latency_ms)} ms`,
@@ -339,14 +376,14 @@ function setupFinops() {
   };
   refresh();
 }
-const views = {overview,providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,optimizer:optimizerPage,guide};
+const views = {overview,"get-started":getStarted,"demo-requests":()=>requestPage(true),providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,optimizer:optimizerPage,guide};
 function currentPage() {
   const route = location.hash.slice(1);
   return Object.hasOwn(views, route) ? route : "overview";
 }
 function render(refresh = true) {
   const page = currentPage();
-  document.querySelector("#breadcrumb").textContent = sections[page];
+  document.querySelector("#breadcrumb").textContent = page === "demo-requests" ? "Test requests" : sections[page];
   document.querySelectorAll("[data-nav]").forEach(a=>{
     a.classList.toggle("active",a.dataset.nav===page);
     if(a.dataset.nav===page) a.setAttribute("aria-current","page");
@@ -366,7 +403,9 @@ function render(refresh = true) {
   }
   const requestForm = main.querySelector("#request-filters");
   if (requestForm) {
-    for (const [key, value] of Object.entries(filters)) requestForm.elements[key].value = value;
+    if (page === "requests") {
+      for (const [key, value] of Object.entries(filters)) requestForm.elements[key].value = value;
+    }
     requestForm.onsubmit = event => {
       event.preventDefault();
       loadRequests(requestForm);
@@ -453,7 +492,26 @@ async function run(event) {
     submit.disabled=false;
   }
 }
-main.addEventListener("click",event=>{
+main.addEventListener("click",async event=>{
+  const demo = event.target.closest("[data-demo-run]");
+  if (demo) {
+    const status = main.querySelector("[data-demo-status]");
+    demo.disabled = true;
+    status.textContent = "Recording the test request…";
+    try {
+      const result = await api("demo", {});
+      const link = document.createElement("a");
+      link.href = "#demo-requests";
+      link.className = "button";
+      link.textContent = "Open test request log";
+      status.replaceChildren(result.text + " ", link);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      demo.disabled = false;
+    }
+  }
+
   const button=event.target.closest("[data-connect]");
   if(button) configure(button.dataset.connect);
 });
@@ -466,5 +524,5 @@ window.addEventListener("hashchange",()=>render());
 render();
 api("connections").then(data=>{
   connections=data.connections;
-  if (["overview", "providers", "playground", "optimizer"].includes(currentPage())) render(false);
+  if (["overview", "providers", "playground", "optimizer", "get-started"].includes(currentPage())) render(false);
 }).catch(()=>{});

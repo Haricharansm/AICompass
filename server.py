@@ -161,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
             outcome = query.get("outcome", [""])[0]
             model = query.get("model", [""])[0]
             before = query.get("before", [""])[0]
-            if (days not in {"7", "30"} or provider not in PROVIDERS | {""}
+            if (days not in {"7", "30"} or provider not in PROVIDERS | {"", "demo"}
                     or outcome not in {"", "success", "error"} or len(model) > 250
                     or (before and not re.fullmatch(r"[0-9]{1,18}", before))):
                 return self.json(400, {"error": "Invalid request log filters."})
@@ -187,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin and origin != f"http://{self.headers.get('Host')}":
             return self.json(403, {"error": "Request origin rejected."})
         if self.path not in {"/api/connect", "/api/disconnect", "/api/run", "/api/budgets", "/api/invoices",
-                             "/api/recommendations/rank", "/api/recommendations/approve"}:
+                             "/api/recommendations/rank", "/api/recommendations/approve", "/api/demo"}:
             return self.json(404, {"error": "Endpoint not found."})
         if self.headers.get_content_type() != "application/json" or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
             return self.json(403, {"error": "Request origin rejected."})
@@ -198,6 +198,13 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Invalid request.")
+            if self.path == "/api/demo":
+                if data:
+                    raise ValueError("The demo uses a built-in test prompt.")
+                self.server.telemetry.record("demo", "relayplane-demo", "success", 0,
+                                             labels={"workload": "Onboarding test"})
+                return self.json(200, {"text": "Test request recorded. Open the request log to inspect it.",
+                                       "model": "relayplane-demo"})
             if self.path == "/api/invoices":
                 rows = parse_invoices(data.get("csv"), PROVIDERS)
                 self.server.telemetry.import_invoices(rows)
