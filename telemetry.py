@@ -8,6 +8,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 
+DIMENSIONS = ("team", "project", "workload")
+
+
 def usage_counts(provider, payload):
     fields = {
         "azure": ("usage", "prompt_tokens", "completion_tokens"),
@@ -52,6 +55,7 @@ class Telemetry:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS model_requests (
                     id INTEGER PRIMARY KEY,
@@ -68,7 +72,21 @@ class Telemetry:
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS request_timestamp ON model_requests(timestamp)")
 
-    def record(self, provider, model, outcome, latency_ms, usage=(None, None), upstream_status=None):
+            columns = {column[1] for column in conn.execute("PRAGMA table_info(model_requests)")}
+            for field in DIMENSIONS:
+                if field not in columns:
+                    conn.execute(f"ALTER TABLE model_requests ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS monthly_budgets (
+                    dimension TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    limit_cents INTEGER NOT NULL CHECK (limit_cents > 0),
+                    PRIMARY KEY (dimension, label)
+                )
+            """)
+
+    def record(self, provider, model, outcome, latency_ms, usage=(None, None), upstream_status=None, labels=None):
+        labels = labels or {}
         rates = self.rates.get((provider, model))
         estimated_micros = None
         if rates is not None and None not in usage:
@@ -77,9 +95,11 @@ class Telemetry:
             conn.execute("""
                 INSERT INTO model_requests
                 (timestamp, provider, model, outcome, latency_ms, input_tokens,
-                 output_tokens, estimated_micros, upstream_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 output_tokens, estimated_micros, upstream_status, team, project, workload)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (datetime.now(timezone.utc).isoformat(), provider, model, outcome,
-                  latency_ms, *usage, estimated_micros, upstream_status))
+                  latency_ms, *usage, estimated_micros, upstream_status,
+                  *(labels.get(field, "") for field in DIMENSIONS)))
 
     def report(self, days, provider="", outcome="", model="", before=None):
         today = datetime.now(timezone.utc).date()
@@ -114,3 +134,60 @@ class Telemetry:
             )]
         return {"totals": dict(totals), "daily": [{"date": day, "requests": daily.get(day, 0)} for day in dates],
                 "requests": rows[:50], "next_before": rows[49]["id"] if len(rows) > 50 else None}
+
+    def set_budget(self, dimension, label, limit_cents):
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            if limit_cents is None:
+                conn.execute("DELETE FROM monthly_budgets WHERE dimension = ? AND label = ?", (dimension, label))
+            else:
+                conn.execute("""
+                    INSERT INTO monthly_budgets VALUES (?, ?, ?)
+                    ON CONFLICT (dimension, label) DO UPDATE SET limit_cents = excluded.limit_cents
+                """, (dimension, label, limit_cents))
+
+    def spend_report(self, month, dimension):
+        if dimension not in DIMENSIONS:
+            raise ValueError("Choose a supported cost grouping.")
+        start = datetime.strptime(month, "%Y-%m").replace(tzinfo=timezone.utc)
+        end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+        period = (start.isoformat(), end.isoformat())
+        totals_query = """
+            COUNT(*) AS requests, COUNT(estimated_micros) AS priced,
+            SUM(estimated_micros) AS estimated_micros
+        """
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            totals = dict(conn.execute(f"""
+                SELECT {totals_query} FROM model_requests
+                WHERE timestamp >= ? AND timestamp < ?
+            """, period).fetchone())
+            groups = [dict(row) for row in conn.execute(f"""
+                SELECT {dimension} AS label, {totals_query} FROM model_requests
+                WHERE timestamp >= ? AND timestamp < ? GROUP BY {dimension}
+                ORDER BY estimated_micros DESC, label
+            """, period)]
+            budgets = []
+            for budget in conn.execute("SELECT * FROM monthly_budgets ORDER BY dimension, label"):
+                scope, label, limit = budget
+                if scope == "workspace":
+                    actual = totals
+                else:
+                    if scope not in DIMENSIONS:
+                        continue
+                    actual = conn.execute(f"""
+                        SELECT {totals_query} FROM model_requests
+                        WHERE timestamp >= ? AND timestamp < ? AND {scope} = ?
+                    """, (*period, label)).fetchone()
+                cost = actual["estimated_micros"]
+                ratio = (cost or 0) / (limit * 10000)
+                if ratio >= 1:
+                    status = "over"
+                elif ratio >= 0.8:
+                    status = "near"
+                elif actual["priced"] < actual["requests"]:
+                    status = "incomplete"
+                else:
+                    status = "on_track"
+                budgets.append(dict(budget) | dict(actual) | {"status": status})
+        return {"month": month, "totals": totals, "groups": groups, "budgets": budgets}

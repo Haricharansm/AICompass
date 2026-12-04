@@ -67,3 +67,18 @@ In macOS or Linux, use `RELAYPLANE_PRICES=./prices.json python3 server.py`.
 The estimate uses flat input and output rates and excludes charges such as tool
 fees and separately priced token classes. Requests without a rate or complete
 token counts show no estimate. Rate changes apply to future requests.
+
+## FinOps
+
+Expand **Cost attribution** in Playground to add a team, project, or workload
+label before running a prompt. Labels are optional and are grouped by exact,
+case-sensitive match. Older requests appear as **Unassigned**.
+
+Open **FinOps** to view estimated spend in a UTC calendar month, grouped by
+team, project, or workload. The priced-request count shows which share of the
+request log contributed to the estimate.
+
+Add a recurring monthly budget for the workspace or an exact team, project, or
+workload label. The FinOps page flags spend at 80% and 100% of the limit. It
+also flags incomplete pricing coverage. Budgets are advisory and use local
+estimates. The current recurring budget applies to the month being viewed.

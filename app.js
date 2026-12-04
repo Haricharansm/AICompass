@@ -5,7 +5,7 @@ const providers = {
   anthropic: {name:"Anthropic", service:"Claude API", logo:"A", color:"#923e29", bg:"#fbe9e0", description:"Run Claude models using your Anthropic API account.", fields:[["model","Claude model ID","Enter your Claude model ID"]], credential:"Anthropic API key"},
   openai: {name:"OpenAI", service:"OpenAI API", logo:"◎", color:"#11644e", bg:"#e0f4ee", description:"Run models directly through the OpenAI Responses API.", fields:[["model","OpenAI model ID","Enter your OpenAI model ID"]], credential:"OpenAI API key"}
 };
-const sections = {overview:"Overview",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",guide:"Connection guide"};
+const sections = {overview:"Overview",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",guide:"Connection guide"};
 let connections = {};
 let activity = [];
 let currentProvider;
@@ -13,6 +13,9 @@ let days = 7;
 let overviewReport;
 let overviewError;
 let overviewRequest = 0;
+const attribution = {team:"Team",project:"Project",workload:"Workload"};
+const runLabels = {team:"",project:"",workload:""};
+const spendFilters = {month:new Date().toISOString().slice(0,7), group:"team"};
 const filters = {days:"7", provider:"", outcome:"", model:""};
 const number = new Intl.NumberFormat();
 const usd = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD", maximumFractionDigits:6});
@@ -84,7 +87,9 @@ function playground() {
   const options = Object.keys(connections).map(id=>`<option value="${id}">${providers[id].name}</option>`).join("");
   return pageHead("Playground","Send a prompt to one of your connected models.") + (!options
     ? '<section class="card"><h2>Connect a provider first</h2><p>Once a provider is connected, you can run prompts using the configured model.</p><a class="button primary" href="#providers">View providers</a></section>'
-    : `<div class="play-grid"><form class="card" id="run-form"><h2>New request</h2><label for="run-provider">Provider</label><select id="run-provider" name="provider">${options}</select><p><small id="run-model"></small></p><label for="prompt">Prompt</label><textarea id="prompt" name="prompt" required maxlength="4000" placeholder="Enter a prompt"></textarea><p class="form-note">Requests are sent to your provider and may incur charges.</p><button class="button primary">Run prompt</button></form><section class="card"><h2>Model response</h2><div class="result" id="run-result" role="status">Run a prompt to see its response.</div></section></div>`);
+    : `<div class="play-grid"><form class="card" id="run-form"><h2>New request</h2><label for="run-provider">Provider</label><select id="run-provider" name="provider">${options}</select><p><small id="run-model"></small></p><details class="attribution-fields"><summary>Cost attribution</summary>
+      ${Object.entries(attribution).map(([key, label]) => `<label for="run-${key}">${label} (optional)</label><input id="run-${key}" name="${key}" maxlength="80">`).join("")}
+      </details><label for="prompt">Prompt</label><textarea id="prompt" name="prompt" required maxlength="4000" placeholder="Enter a prompt"></textarea><p class="form-note">Requests are sent to your provider and may incur charges.</p><button class="button primary">Run prompt</button></form><section class="card"><h2>Model response</h2><div class="result" id="run-result" role="status">Run a prompt to see its response.</div></section></div>`);
 }
 function activityPage() {
   return pageHead("Activity","Connection events and prompt runs in this browser tab.") +
@@ -133,12 +138,13 @@ async function loadRequests(form, before) {
       status.textContent = "No requests match these filters.";
       return;
     }
-    if (!before) results.innerHTML = '<table><thead><tr><th>Time</th><th>Provider / model</th><th>Outcome</th><th>Latency</th><th>Input tokens</th><th>Output tokens</th><th>Est. cost</th></tr></thead><tbody></tbody></table>';
+    if (!before) results.innerHTML = '<table><thead><tr><th>Time</th><th>Provider / model</th><th>Attribution</th><th>Outcome</th><th>Latency</th><th>Input tokens</th><th>Output tokens</th><th>Est. cost</th></tr></thead><tbody></tbody></table>';
     const body = results.querySelector("tbody");
     for (const row of report.requests) {
       const cells = [
         new Date(row.timestamp).toLocaleString(),
         `${providers[row.provider].name} / ${row.model}`,
+        Object.keys(attribution).filter(key => row[key]).map(key => `${attribution[key]}: ${row[key]}`).join(" · ") || "Unassigned",
         row.outcome === "success" ? "Success" : row.upstream_status ? `Error · HTTP ${row.upstream_status}` : "Error",
         `${number.format(row.latency_ms)} ms`,
         row.input_tokens === null ? "—" : number.format(row.input_tokens),
@@ -158,7 +164,135 @@ async function loadRequests(form, before) {
     for (const control of form.elements) control.disabled = false;
   }
 }
-const views = {overview,providers:providerPage,playground,activity:activityPage,requests:requestPage,guide};
+function finopsPage() {
+  const options = Object.entries(attribution).map(([key, label]) => `<option value="${key}">${label}</option>`).join("");
+  return pageHead("FinOps", "Track estimated Playground spend and recurring monthly budgets in USD.") +
+    `<section class="card">
+      <form id="spend-filters" class="spend-controls">
+        <div><label for="spend-month">Month (UTC)</label><input id="spend-month" name="month" type="month" min="2000-01" max="2099-12" required></div>
+        <div><label for="spend-group">Group by</label><select id="spend-group" name="group">${options}</select></div>
+        <button class="button primary">View spend</button>
+      </form>
+      <p id="spend-status" role="status"></p><div id="spend-summary"></div><div id="spend-table" class="request-table"></div>
+    </section>
+    <section class="card budgets-panel">
+      <h2>Monthly budgets</h2><p>Budget thresholds are shown here at 80% and 100% of the limit. Requests continue to run.</p>
+      <form id="budget-form" class="spend-controls">
+        <div><label for="budget-scope">Scope</label><select id="budget-scope" name="dimension"><option value="workspace">Workspace</option>${options}</select></div>
+        <div id="budget-label-field" hidden><label for="budget-label">Exact label</label><input id="budget-label" name="label" maxlength="80" disabled></div>
+        <div><label for="budget-limit">Limit (USD)</label><input id="budget-limit" name="limit" type="number" min=".01" max="1000000" step=".01" required></div>
+        <button class="button primary">Save budget</button>
+      </form>
+      <p id="budget-status" role="status"></p><div id="budget-table" class="request-table"></div>
+    </section>`;
+}
+function estimate(value) {
+  return value === null ? "—" : usd.format(value / 1e6);
+}
+function spendTable(container, columns, rows, empty) {
+  container.replaceChildren();
+  if (!rows.length) {
+    container.append(document.createElement("p"));
+    container.firstChild.textContent = empty;
+    return;
+  }
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const column of columns) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = column;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) {
+      const cell = row.insertCell();
+      if (value instanceof Node) cell.append(value);
+      else cell.textContent = value;
+    }
+  }
+  container.append(table);
+}
+function setupFinops() {
+  const filtersForm = main.querySelector("#spend-filters");
+  const budgetForm = main.querySelector("#budget-form");
+  const spendStatus = main.querySelector("#spend-status");
+  const budgetStatus = main.querySelector("#budget-status");
+  const summary = main.querySelector("#spend-summary");
+  const spendResults = main.querySelector("#spend-table");
+  const budgetResults = main.querySelector("#budget-table");
+  let revision = 0;
+  let saving = false;
+  for (const [key, value] of Object.entries(spendFilters)) filtersForm.elements[key].value = value;
+  const refresh = async () => {
+    const request = ++revision;
+    Object.assign(spendFilters, Object.fromEntries(new FormData(filtersForm)));
+    const group = spendFilters.group;
+    spendStatus.textContent = "Loading spend…";
+    summary.replaceChildren();
+    spendResults.replaceChildren();
+    budgetResults.replaceChildren();
+    try {
+      const report = await api(`spend?${new URLSearchParams(spendFilters)}`);
+      if (revision !== request) return;
+      spendStatus.textContent = "";
+      const {totals} = report;
+      const detail = document.createElement("p");
+      detail.textContent = `${estimate(totals.estimated_micros)} estimated spend · ${totals.priced} of ${totals.requests} requests priced`;
+      summary.append(detail);
+      spendTable(spendResults, [attribution[group], "Requests", "Priced", "Est. spend"], report.groups.map(row =>
+        [row.label || "Unassigned", number.format(row.requests), number.format(row.priced), estimate(row.estimated_micros)]),
+        "No requests recorded for this month.");
+      const names = {on_track:"On track",near:"Near limit",over:"Limit reached",incomplete:"Pricing incomplete"};
+      spendTable(budgetResults, ["Scope", "Limit", "Est. spend", "Priced", "Status", "Actions"], report.budgets.map(row => {
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "button";
+        const scope = row.dimension === "workspace" ? "Workspace" : `${attribution[row.dimension]}: ${row.label}`;
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", `Remove budget for ${scope}`);
+        remove.onclick = () => saveBudget({dimension:row.dimension,label:row.label,limit_cents:null}, "Budget removed.");
+        return [scope, usd.format(row.limit_cents / 100), estimate(row.estimated_micros),
+          `${row.priced} / ${row.requests}`, names[row.status], remove];
+      }), "No monthly budgets configured.");
+    } catch (error) {
+      if (revision === request) spendStatus.textContent = error.message;
+    }
+  };
+  async function saveBudget(body, message) {
+    if (saving) return;
+    saving = true;
+    budgetForm.querySelector("button").disabled = true;
+    budgetStatus.textContent = "Saving budget…";
+    try {
+      await api("budgets", body);
+      budgetStatus.textContent = message;
+      await refresh();
+    } catch (error) {
+      budgetStatus.textContent = error.message;
+    } finally {
+      saving = false;
+      budgetForm.querySelector("button").disabled = false;
+    }
+  }
+  filtersForm.onsubmit = event => { event.preventDefault(); refresh(); };
+  budgetForm.elements.dimension.onchange = () => {
+    const workspace = budgetForm.elements.dimension.value === "workspace";
+    const label = budgetForm.elements.label;
+    label.disabled = workspace;
+    label.required = !workspace;
+    label.parentElement.parentElement.hidden = workspace;
+  };
+  budgetForm.onsubmit = event => {
+    event.preventDefault();
+    const {dimension,label = "",limit} = Object.fromEntries(new FormData(budgetForm));
+    saveBudget({dimension,label,limit_cents:Math.round(Number(limit) * 100)}, "Monthly budget saved.");
+  };
+  refresh();
+}
+const views = {overview,providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,guide};
 function currentPage() {
   const route = location.hash.slice(1);
   return Object.hasOwn(views, route) ? route : "overview";
@@ -192,8 +326,10 @@ function render(refresh = true) {
     };
     loadRequests(requestForm);
   }
+  if (page === "finops") setupFinops();
   const runForm=main.querySelector("#run-form");
   if(runForm) {
+    for (const [key, value] of Object.entries(runLabels)) runForm.elements[key].value = value;
     const label=()=>{main.querySelector("#run-model").textContent=connections[runForm.elements.provider.value];};
     label();
     runForm.elements.provider.onchange=label;
@@ -250,6 +386,7 @@ async function run(event) {
   const result=main.querySelector("#run-result");
   const submit=runForm.querySelector("button");
   const values=Object.fromEntries(new FormData(runForm));
+  for (const key of Object.keys(runLabels)) runLabels[key] = values[key];
   result.textContent="Waiting for provider…";
   submit.disabled=true;
   try {
@@ -277,5 +414,5 @@ window.addEventListener("hashchange",()=>render());
 render();
 api("connections").then(data=>{
   connections=data.connections;
-  if (currentPage() !== "requests") render(false);
+  if (["overview", "providers", "playground"].includes(currentPage())) render(false);
 }).catch(()=>{});

@@ -13,7 +13,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from telemetry import Telemetry, usage_counts
+from telemetry import DIMENSIONS, Telemetry, usage_counts
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).parent
 SESSIONS = {}
@@ -89,6 +90,12 @@ def provider_request(provider, fields, prompt=None):
             "usage": usage_counts(provider, result)}
 
 
+def cost_label(value):
+    if not isinstance(value, str) or len(value) > 80 or any(not char.isprintable() for char in value):
+        raise ValueError("Use labels of up to 80 printable characters.")
+    return value.strip()
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, data, kind="application/json"):
         self.send_response(status)
@@ -130,6 +137,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_host():
             return self.json(403, {"error": "Open the console using localhost or 127.0.0.1."})
         url = urlsplit(self.path)
+        if url.path == "/api/spend":
+            query = parse_qs(url.query)
+            month = query.get("month", [datetime.now(timezone.utc).strftime("%Y-%m")])[0]
+            dimension = query.get("group", ["team"])[0]
+            if not re.fullmatch(r"20[0-9]{2}-(?:0[1-9]|1[0-2])", month) or dimension not in DIMENSIONS:
+                return self.json(400, {"error": "Choose a valid month and cost grouping."})
+            try:
+                return self.json(200, self.server.telemetry.spend_report(month, dimension))
+            except sqlite3.Error:
+                return self.json(503, {"error": "Spend data is unavailable."})
         if url.path == "/api/telemetry":
             query = parse_qs(url.query)
             days = query.get("days", ["7"])[0]
@@ -161,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and origin != f"http://{self.headers.get('Host')}":
             return self.json(403, {"error": "Request origin rejected."})
-        if self.path not in {"/api/connect", "/api/disconnect", "/api/run"}:
+        if self.path not in {"/api/connect", "/api/disconnect", "/api/run", "/api/budgets"}:
             return self.json(404, {"error": "Endpoint not found."})
         if self.headers.get_content_type() != "application/json" or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
             return self.json(403, {"error": "Request origin rejected."})
@@ -172,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Invalid request.")
+            if self.path == "/api/budgets":
+                return self.change_budget(data)
             provider = data.get("provider")
             if not isinstance(provider, str) or provider not in PROVIDERS:
                 raise ValueError("Choose a supported provider.")
@@ -190,7 +209,8 @@ class Handler(BaseHTTPRequestHandler):
                 prompt = data.get("prompt")
                 if not isinstance(prompt, str) or not 0 < len(prompt.strip()) <= 4000:
                     raise ValueError("Enter between 1 and 4,000 characters.")
-                return self.run_model(provider, stored[provider], prompt)
+                labels = {field: cost_label(data.get(field, "")) for field in DIMENSIONS}
+                return self.run_model(provider, stored[provider], prompt, labels)
             return self.json(200, result)
         except ValueError as error:
             message = str(error) if type(error) is ValueError else "Invalid JSON or provider response."
@@ -203,7 +223,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(502, {"error": "Could not reach the provider. Try again."})
 
 
-    def run_model(self, provider, config, prompt):
+    def change_budget(self, data):
+        dimension = data.get("dimension")
+        if dimension not in (*DIMENSIONS, "workspace"):
+            raise ValueError("Choose a budget scope.")
+        label = cost_label(data.get("label", ""))
+        if (dimension == "workspace" and label) or (dimension != "workspace" and not label):
+            raise ValueError("Enter a label for a team, project, or workload budget.")
+        limit = data.get("limit_cents")
+        if "limit_cents" not in data or (limit is not None and (type(limit) is not int or not 1 <= limit <= 100000000)):
+            raise ValueError("Enter a monthly budget from $0.01 to $1,000,000.")
+        try:
+            self.server.telemetry.set_budget(dimension, label, limit)
+        except sqlite3.Error:
+            return self.json(503, {"error": "Could not save the monthly budget."})
+        return self.json(200, {})
+
+    def run_model(self, provider, config, prompt, labels=None):
         started = time.monotonic()
         outcome, upstream_status, usage = "success", None, (None, None)
         status = 200
@@ -221,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
 
         elapsed = round((time.monotonic() - started) * 1000)
         try:
-            self.server.telemetry.record(provider, config["model"], outcome, elapsed, usage, upstream_status)
+            self.server.telemetry.record(provider, config["model"], outcome, elapsed, usage, upstream_status, labels)
         except sqlite3.Error:
             # Keep the completed model response available if the local disk fails.
             result["telemetry_warning"] = "The request ran, but its telemetry could not be saved."

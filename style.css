@@ -21,3 +21,9 @@ dialog{border:1px solid var(--border);border-radius:16px;padding:24px;width:min(
 .request-table th,.request-table td{padding:11px 9px;border-bottom:1px solid var(--border);white-space:nowrap}
 #more-requests{margin-top:12px}
 @media(max-width:890px){.request-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.request-filters button{justify-self:start}}
+
+.attribution-fields{margin:14px 0;color:var(--muted)}
+.attribution-fields summary{cursor:pointer;font-weight:700;color:var(--ink)}
+.spend-controls{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-bottom:12px}
+.spend-controls>div{min-width:145px}
+.budgets-panel{margin-top:16px}
