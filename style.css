@@ -36,3 +36,7 @@ dialog{border:1px solid var(--border);border-radius:16px;padding:24px;width:min(
 #optimizer-recommendation{font-weight:700;color:var(--ink)}
 #optimizer-form textarea{font-family:monospace}
 #optimizer-form .actions{margin-top:12px}
+
+#invoice-form{margin-top:10px}
+#saved-recommendations details{padding:10px 0;border-top:1px solid var(--border)}
+#saved-recommendations button{margin-top:10px}

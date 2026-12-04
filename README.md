@@ -83,20 +83,46 @@ workload label. The FinOps page flags spend at 80% and 100% of the limit. It
 also flags incomplete pricing coverage. Budgets are advisory and use local
 estimates. The current recurring budget applies to the month being viewed.
 
-## Optimizer
+### Spend anomalies and invoice reconciliation
 
-Connect at least two providers and open **Optimizer**. Select the configured
-models and enter 1 to 10 JSON test cases, each with a `prompt` and an
-`expected` string. A response passes if it contains the expected string,
-ignoring case. Write cases with distinct expected strings that match your
-workload. Each evaluation sends every case to every selected model and can
-incur provider charges.
+FinOps flags a completed UTC day when estimated spend is at least twice the
+average of the fully priced days with requests in the preceding seven calendar
+days, and at least $1 higher. It requires three eligible baseline days. Days
+with incomplete pricing and the current UTC day are excluded.
 
-Set a minimum pass rate. Candidates must complete every case without a provider
-error and meet that floor. Among eligible candidates, the recommendation uses
-lowest estimated cost when all eligible runs have prices. Otherwise it uses
-lowest average latency. The evaluation never changes provider routing.
+To reconcile provider invoices, export or aggregate monthly AI charges in USD
+and import this CSV format in FinOps:
 
-Evaluation results are held in the browser tab. Each model call contributes
-metadata to the request log and FinOps under the **Optimizer evaluation**
-workload. Prompts and responses stay out of the telemetry database.
+```csv
+month,provider,billed_usd
+2026-12,openai,15.32
+2026-12,aws,42.00
+```
+
+Use one row per month and provider. Reimport updates those rows without
+changing other months or providers. The variance is billed total less local
+estimated spend. Compare matching usage scopes and check the number of priced
+requests before interpreting the variance. Invoice totals are imported
+manually, and the comparison does not allocate unobserved invoice charges.
+
+## Optimizer and workload recommendations
+
+Connect at least two providers and open **Optimizer**. Name the workload,
+allow the configured models you want to evaluate, and enter 1 to 10 JSON test
+cases, each with a `prompt` and an `expected` string. A response passes if it
+contains the expected string, ignoring case. Each evaluation sends every case
+to every allowed model and can incur provider charges.
+
+Set a minimum pass rate and optionally cap p95 latency. Candidates must complete
+every case without a provider error and meet both thresholds. Ranking uses
+lowest estimated cost when all eligible candidates are priced, with p95 latency
+as the tiebreaker. Otherwise it uses the lowest p95 latency.
+
+Save the recommendation to retain the workload, candidate results, constraints,
+and ranking rationale in SQLite. Approval records a decision for the saved
+recommendation. It does not apply a routing change. This local console has one
+operator and stores the approval timestamp.
+
+Model calls contribute metadata to the request log and FinOps under the
+workload name. Prompts, expected strings, and model responses stay out of the
+database.

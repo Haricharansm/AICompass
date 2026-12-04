@@ -13,6 +13,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from finops import MONTH_PATTERN, parse_invoices
+from recommendations import rank_evidence
 from telemetry import DIMENSIONS, Telemetry, usage_counts
 from datetime import datetime, timezone
 
@@ -141,12 +143,17 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(url.query)
             month = query.get("month", [datetime.now(timezone.utc).strftime("%Y-%m")])[0]
             dimension = query.get("group", ["team"])[0]
-            if not re.fullmatch(r"20[0-9]{2}-(?:0[1-9]|1[0-2])", month) or dimension not in DIMENSIONS:
+            if not re.fullmatch(MONTH_PATTERN, month) or dimension not in DIMENSIONS:
                 return self.json(400, {"error": "Choose a valid month and cost grouping."})
             try:
                 return self.json(200, self.server.telemetry.spend_report(month, dimension))
             except sqlite3.Error:
                 return self.json(503, {"error": "Spend data is unavailable."})
+        if url.path == "/api/recommendations":
+            try:
+                return self.json(200, {"recommendations": self.server.telemetry.recommendations()})
+            except sqlite3.Error:
+                return self.json(503, {"error": "Saved recommendations are unavailable."})
         if url.path == "/api/telemetry":
             query = parse_qs(url.query)
             days = query.get("days", ["7"])[0]
@@ -179,7 +186,8 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and origin != f"http://{self.headers.get('Host')}":
             return self.json(403, {"error": "Request origin rejected."})
-        if self.path not in {"/api/connect", "/api/disconnect", "/api/run", "/api/budgets"}:
+        if self.path not in {"/api/connect", "/api/disconnect", "/api/run", "/api/budgets", "/api/invoices",
+                             "/api/recommendations/rank", "/api/recommendations/approve"}:
             return self.json(404, {"error": "Endpoint not found."})
         if self.headers.get_content_type() != "application/json" or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
             return self.json(403, {"error": "Request origin rejected."})
@@ -190,6 +198,25 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Invalid request.")
+            if self.path == "/api/invoices":
+                rows = parse_invoices(data.get("csv"), PROVIDERS)
+                self.server.telemetry.import_invoices(rows)
+                return self.json(200, {"imported": len(rows)})
+            if self.path == "/api/recommendations/rank":
+                evidence = rank_evidence(data, PROVIDERS)
+                if data.get("save") is True:
+                    workload = cost_label(data.get("workload", ""))
+                    if not workload or not evidence["winner"]:
+                        raise ValueError("Save a workload name and an eligible recommendation.")
+                    evidence["id"] = self.server.telemetry.save_recommendation(workload, evidence)
+                return self.json(200, evidence)
+            if self.path == "/api/recommendations/approve":
+                identifier = data.get("id")
+                if type(identifier) is not int or not 0 < identifier < 2**53:
+                    raise ValueError("Invalid recommendation ID.")
+                if not self.server.telemetry.approve_recommendation(identifier):
+                    return self.json(404, {"error": "Recommendation not found."})
+                return self.json(200, {})
             if self.path == "/api/budgets":
                 return self.change_budget(data)
             provider = data.get("provider")
@@ -216,6 +243,8 @@ class Handler(BaseHTTPRequestHandler):
                 labels = {field: cost_label(data.get(field, "")) for field in DIMENSIONS}
                 return self.run_model(provider, config, prompt, labels)
             return self.json(200, result)
+        except sqlite3.Error:
+            return self.json(503, {"error": "Could not save or load the local data."})
         except ValueError as error:
             message = str(error) if type(error) is ValueError else "Invalid JSON or provider response."
             return self.json(400, {"error": message})

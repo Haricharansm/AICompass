@@ -184,6 +184,24 @@ function finopsPage() {
         <button class="button primary">Save budget</button>
       </form>
       <p id="budget-status" role="status"></p><div id="budget-table" class="request-table"></div>
+    </section>
+    <section class="card budgets-panel">
+      <h2>Spend anomalies</h2>
+      <p>Flags complete UTC days at least twice the prior seven-day average and at least $1 above it. The baseline requires three fully priced days with requests.</p>
+      <div id="anomaly-table" class="request-table"></div>
+    </section>
+    <section class="card budgets-panel">
+      <h2>Invoice reconciliation</h2>
+      <p>Compare imported provider totals with local estimates for the selected UTC month. Include invoice charges that match the scope you want to compare.</p>
+      <details class="attribution-fields"><summary>Import invoice totals</summary>
+        <form id="invoice-form">
+          <label for="invoice-csv">CSV totals in USD</label>
+          <textarea id="invoice-csv" maxlength="12000" required placeholder="month,provider,billed_usd"></textarea>
+          <p class="form-note">Provider IDs: azure, aws, gcp, anthropic, openai. Reimporting a month and provider replaces its prior total.</p>
+          <button class="button primary" type="submit">Import totals</button>
+        </form>
+      </details>
+      <p id="invoice-status" role="status"></p><div id="invoice-table" class="request-table"></div>
     </section>`;
 }
 function estimate(value) {
@@ -223,6 +241,10 @@ function setupFinops() {
   const summary = main.querySelector("#spend-summary");
   const spendResults = main.querySelector("#spend-table");
   const budgetResults = main.querySelector("#budget-table");
+  const anomalyResults = main.querySelector("#anomaly-table");
+  const invoiceResults = main.querySelector("#invoice-table");
+  const invoiceForm = main.querySelector("#invoice-form");
+  const invoiceStatus = main.querySelector("#invoice-status");
   let revision = 0;
   let saving = false;
   for (const [key, value] of Object.entries(spendFilters)) filtersForm.elements[key].value = value;
@@ -234,6 +256,8 @@ function setupFinops() {
     summary.replaceChildren();
     spendResults.replaceChildren();
     budgetResults.replaceChildren();
+    anomalyResults.replaceChildren();
+    invoiceResults.replaceChildren();
     try {
       const report = await api(`spend?${new URLSearchParams(spendFilters)}`);
       if (revision !== request) return;
@@ -257,6 +281,13 @@ function setupFinops() {
         return [scope, usd.format(row.limit_cents / 100), estimate(row.estimated_micros),
           `${row.priced} / ${row.requests}`, names[row.status], remove];
       }), "No monthly budgets configured.");
+      spendTable(anomalyResults, ["UTC date", "Est. spend", "Baseline average", "Baseline days"],
+        report.anomalies.map(row => [row.date, estimate(row.estimated_micros), estimate(row.baseline_micros), row.baseline_days]),
+        "No spend spikes detected in eligible days.");
+      spendTable(invoiceResults, ["Provider", "Billed", "Est. spend", "Billed less estimate", "Priced requests"],
+        report.reconciliation.map(row => [providers[row.provider]?.name ?? row.provider, estimate(row.billed_micros),
+          estimate(row.estimated_micros), estimate(row.difference_micros), `${row.priced} / ${row.requests}`]),
+        "No provider totals or requests for this month.");
     } catch (error) {
       if (revision === request) spendStatus.textContent = error.message;
     }
@@ -277,6 +308,22 @@ function setupFinops() {
       budgetForm.querySelector("button").disabled = false;
     }
   }
+  invoiceForm.onsubmit = async event => {
+    event.preventDefault();
+    const submit = invoiceForm.querySelector("button");
+    submit.disabled = true;
+    invoiceStatus.textContent = "Importing totals…";
+    try {
+      const result = await api("invoices", {csv:invoiceForm.querySelector("textarea").value});
+      invoiceStatus.textContent = `Imported ${result.imported} provider totals.`;
+      invoiceForm.reset();
+      await refresh();
+    } catch (error) {
+      invoiceStatus.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
   filtersForm.onsubmit = event => { event.preventDefault(); refresh(); };
   budgetForm.elements.dimension.onchange = () => {
     const workspace = budgetForm.elements.dimension.value === "workspace";

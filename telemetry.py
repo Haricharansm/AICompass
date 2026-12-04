@@ -8,6 +8,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 
+from finops import spend_anomalies
+
 DIMENSIONS = ("team", "project", "workload")
 
 
@@ -84,6 +86,49 @@ class Telemetry:
                     PRIMARY KEY (dimension, label)
                 )
             """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS provider_invoices (
+                    month TEXT NOT NULL, provider TEXT NOT NULL, billed_micros INTEGER NOT NULL,
+                    PRIMARY KEY (month, provider)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS model_recommendations (
+                    id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, workload TEXT NOT NULL,
+                    evidence TEXT NOT NULL, approved_at TEXT
+                )
+            """)
+
+    def import_invoices(self, rows):
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.executemany("""
+                INSERT INTO provider_invoices VALUES (?, ?, ?)
+                ON CONFLICT (month, provider) DO UPDATE SET billed_micros = excluded.billed_micros
+            """, rows)
+
+    def save_recommendation(self, workload, evidence):
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            row = conn.execute("INSERT INTO model_recommendations (created_at, workload, evidence) VALUES (?, ?, ?)",
+                               (datetime.now(timezone.utc).isoformat(), workload, json.dumps(evidence)))
+            return row.lastrowid
+
+    def approve_recommendation(self, identifier):
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            row = conn.execute("""
+                UPDATE model_recommendations SET approved_at = COALESCE(approved_at, ?) WHERE id = ?
+            """, (datetime.now(timezone.utc).isoformat(), identifier))
+            return bool(row.rowcount)
+
+    def recommendations(self):
+        with closing(sqlite3.connect(self.path)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = [dict(row) for row in conn.execute(
+                "SELECT * FROM model_recommendations ORDER BY id DESC LIMIT 100"
+            )]
+        for row in rows:
+            row["evidence"] = json.loads(row["evidence"])
+        return rows
 
     def record(self, provider, model, outcome, latency_ms, usage=(None, None), upstream_status=None, labels=None):
         labels = labels or {}
@@ -192,4 +237,22 @@ class Telemetry:
                 else:
                     status = "on_track"
                 budgets.append(dict(budget) | dict(actual) | {"status": status})
-        return {"month": month, "totals": totals, "groups": groups, "budgets": budgets}
+            estimates = {row["provider"]: dict(row) for row in conn.execute(f"""
+                SELECT provider, {totals_query} FROM model_requests
+                WHERE timestamp >= ? AND timestamp < ? GROUP BY provider
+            """, period)}
+            billed = dict(conn.execute("SELECT provider, billed_micros FROM provider_invoices WHERE month = ?", (month,)))
+            daily = {row["day"]: dict(row) for row in conn.execute(f"""
+                SELECT substr(timestamp, 1, 10) AS day, {totals_query} FROM model_requests
+                WHERE timestamp >= ? AND timestamp < ? GROUP BY day
+            """, ((start - timedelta(days=7)).isoformat(), end.isoformat()))}
+        reconciliation = []
+        for provider in sorted(estimates.keys() | billed.keys()):
+            totals_for_provider = estimates.get(provider, {"requests":0,"priced":0,"estimated_micros":None})
+            cost = totals_for_provider["estimated_micros"]
+            invoice = billed.get(provider)
+            reconciliation.append({"provider":provider, **totals_for_provider, "billed_micros":invoice,
+                                   "difference_micros":invoice - cost if invoice is not None and cost is not None else None})
+        anomalies = spend_anomalies(daily, start.date(), end.date(), datetime.now(timezone.utc).date())
+        return {"month": month, "totals": totals, "groups": groups, "budgets": budgets,
+                "reconciliation": reconciliation, "anomalies": anomalies}
