@@ -3,14 +3,17 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import time
 from threading import Lock
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from telemetry import Telemetry, usage_counts
 
 ROOT = Path(__file__).parent
 SESSIONS = {}
@@ -82,7 +85,8 @@ def provider_request(provider, fields, prompt=None):
     else:
         parts = [part.get("text", "") for item in result.get("candidates", [])
                  for part in item.get("content", {}).get("parts", []) if not part.get("thought")]
-    return {"text": "\n".join(filter(None, parts)) or "The provider returned no text."}
+    return {"text": "\n".join(filter(None, parts)) or "The provider returned no text.",
+            "usage": usage_counts(provider, result)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -125,6 +129,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local_host():
             return self.json(403, {"error": "Open the console using localhost or 127.0.0.1."})
+        url = urlsplit(self.path)
+        if url.path == "/api/telemetry":
+            query = parse_qs(url.query)
+            days = query.get("days", ["7"])[0]
+            provider = query.get("provider", [""])[0]
+            outcome = query.get("outcome", [""])[0]
+            model = query.get("model", [""])[0]
+            before = query.get("before", [""])[0]
+            if (days not in {"7", "30"} or provider not in PROVIDERS | {""}
+                    or outcome not in {"", "success", "error"} or len(model) > 250
+                    or (before and not re.fullmatch(r"[0-9]{1,18}", before))):
+                return self.json(400, {"error": "Invalid request log filters."})
+            try:
+                report = self.server.telemetry.report(int(days), provider, outcome, model, int(before) if before else None)
+            except sqlite3.Error:
+                return self.json(503, {"error": "Request telemetry is unavailable."})
+            return self.json(200, report)
         if self.path == "/api/connections":
             return self.json(200, {"connections": {name: item["model"] for name, item in self.session().items()}})
         files = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
@@ -169,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
                 prompt = data.get("prompt")
                 if not isinstance(prompt, str) or not 0 < len(prompt.strip()) <= 4000:
                     raise ValueError("Enter between 1 and 4,000 characters.")
-                result = provider_request(provider, stored[provider], prompt)
+                return self.run_model(provider, stored[provider], prompt)
             return self.json(200, result)
         except ValueError as error:
             message = str(error) if type(error) is ValueError else "Invalid JSON or provider response."
@@ -182,5 +203,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(502, {"error": "Could not reach the provider. Try again."})
 
 
+    def run_model(self, provider, config, prompt):
+        started = time.monotonic()
+        outcome, upstream_status, usage = "success", None, (None, None)
+        status = 200
+        try:
+            result = provider_request(provider, config, prompt)
+            usage = result.pop("usage")
+        except HTTPError as error:
+            upstream_status = error.code
+            error.close()
+            status, outcome = 502, "error"
+            result = {"error": f"Provider returned HTTP {upstream_status}. Check credential, model access, region, and quota."}
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            status, outcome = 502, "error"
+            result = {"error": "The provider request failed or returned an invalid response."}
+
+        elapsed = round((time.monotonic() - started) * 1000)
+        try:
+            self.server.telemetry.record(provider, config["model"], outcome, elapsed, usage, upstream_status)
+        except sqlite3.Error:
+            # Keep the completed model response available if the local disk fails.
+            result["telemetry_warning"] = "The request ran, but its telemetry could not be saved."
+        return self.json(status, result)
+
+
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PORT", "3000"))), Handler).serve_forever()
+    try:
+        telemetry = Telemetry(os.environ.get("RELAYPLANE_DB", ROOT / "data" / "telemetry.sqlite3"),
+                              os.environ.get("RELAYPLANE_PRICES"))
+    except (OSError, ValueError, sqlite3.Error) as error:
+        raise SystemExit(f"Unable to initialize telemetry: {error}") from None
+    with ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PORT", "3000"))), Handler) as server:
+        server.telemetry = telemetry
+        print(f"Relayplane is running at http://127.0.0.1:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nRelayplane stopped.")

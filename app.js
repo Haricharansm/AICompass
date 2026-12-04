@@ -5,11 +5,17 @@ const providers = {
   anthropic: {name:"Anthropic", service:"Claude API", logo:"A", color:"#923e29", bg:"#fbe9e0", description:"Run Claude models using your Anthropic API account.", fields:[["model","Claude model ID","Enter your Claude model ID"]], credential:"Anthropic API key"},
   openai: {name:"OpenAI", service:"OpenAI API", logo:"◎", color:"#11644e", bg:"#e0f4ee", description:"Run models directly through the OpenAI Responses API.", fields:[["model","OpenAI model ID","Enter your OpenAI model ID"]], credential:"OpenAI API key"}
 };
-const sections = {overview:"Overview",providers:"Providers",playground:"Playground",activity:"Activity",guide:"Connection guide"};
+const sections = {overview:"Overview",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",guide:"Connection guide"};
 let connections = {};
 let activity = [];
 let currentProvider;
 let days = 7;
+let overviewReport;
+let overviewError;
+let overviewRequest = 0;
+const filters = {days:"7", provider:"", outcome:"", model:""};
+const number = new Intl.NumberFormat();
+const usd = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD", maximumFractionDigits:6});
 const main = document.querySelector("#main");
 const dialog = document.querySelector("#connection");
 const form = document.querySelector("#connect-form");
@@ -28,17 +34,47 @@ function stat(label, value, note, icon) {
   return `<article class="stat"><div class="stat-top">${label}<span class="metric-icon" aria-hidden="true">${icon}</span></div><div class="metric">${value}</div><div class="metric-note">${note}</div></article>`;
 }
 function overview() {
-  return `<section class="hero"><div class="hero-copy"><h1>AI control plane</h1><p>Connect your model providers and test inference from one workspace.</p>
+  const totals = overviewReport?.totals;
+  const loaded = Boolean(totals);
+  const requests = totals?.requests ?? 0;
+  const priced = totals?.priced ?? 0;
+  const spend = priced ? usd.format(totals.estimated_micros / 1e6) : "—";
+  const rate = requests ? (totals.successes * 100 / requests).toFixed(1) + "%" : "—";
+  return `<section class="hero"><div class="hero-copy"><h1>AI control plane</h1><p>Connect your model providers and observe inference from one workspace.</p>
   <div class="actions"><a href="#providers" class="button primary">Connect a provider</a><a href="#playground" class="button subtle">Open playground</a></div></div><div class="hero-art" aria-hidden="true"><span>◈</span></div></section>
-  <div class="section-head"><h2>Workspace overview</h2><span class="badge">Sample telemetry</span></div>
+  <div class="section-head"><h2>Workspace overview</h2><select id="range" aria-label="Overview date range"><option value="7" ${days===7?"selected":""}>7 days</option><option value="30" ${days===30?"selected":""}>30 days</option></select></div>
   <section class="stats" aria-label="Workspace metrics">
-  ${stat("Model requests",days===7?"24,892":"103,144",'<em>↑ 14.2%</em> vs. prior period','≋')}
+  ${stat("Model requests",loaded?number.format(requests):"—","Playground runs","≋")}
   ${stat("Connected providers",`${Object.keys(connections).length} / 5`,"Live session connections","◇")}
-  ${stat("Estimated spend",days===7?"$184.62":"$753.18","Sample inference cost","$")}
-  ${stat("Success rate",days===7?"99.4%":"99.2%",'<em>↑ 0.6 pts</em> vs. prior period','✓')}
+  ${stat("Estimated spend",spend,priced?`${priced} of ${requests} requests priced`:"No priced requests","$")}
+  ${stat("Success rate",rate,"Provider responses","✓")}
   </section><div class="bottom-grid">
-  <section class="card"><div class="card-head"><div><h2>Request volume</h2><div class="chart-label">Sample requests across providers</div></div><select id="range" aria-label="Request volume date range"><option value="7" ${days===7?"selected":""}>7 days</option><option value="30" ${days===30?"selected":""}>30 days</option></select></div><canvas class="chart" role="img" aria-label="Sample request volume trends upward over the selected period"></canvas></section>
+  <section class="card"><div class="card-head"><div><h2>Request volume</h2><div class="chart-label">Playground runs by day (UTC)</div></div><a class="button" href="#requests">Request log</a></div>${volumeChart()}</section>
   <section class="card"><div class="card-head"><h2>Providers</h2><a class="button" href="#providers">Manage</a></div><div class="provider-list">${Object.keys(providers).map(id=>`<div class="provider-row">${logo(id)}<div class="provider-name"><strong>${providers[id].name}</strong><small>${providers[id].service}</small></div>${badge(id)}</div>`).join("")}</div></section></div>`;
+}
+function volumeChart() {
+  if (overviewError) return '<p role="status">Could not load request telemetry.</p>';
+  if (!overviewReport) return '<p role="status">Loading request telemetry…</p>';
+  if (!overviewReport.totals.requests) return '<p class="chart-empty">Run a prompt in the Playground to see request volume here.</p>';
+  const days = overviewReport.daily;
+  const peak = Math.max(1, ...days.map(day => day.requests));
+  const bars = days.map(day => `<span title="${day.date} UTC · ${day.requests} requests" style="--height:${day.requests * 100 / peak}%"></span>`).join("");
+  const summary = days.map(day => `${day.date}: ${day.requests}`).join(", ");
+  return `<div class="volume-bars" role="img" aria-label="Daily request counts in UTC. ${summary}">${bars}</div>
+    <div class="volume-dates"><span>${days[0].date}</span><span>${days.at(-1).date}</span></div>`;
+}
+async function loadOverview() {
+  const request = ++overviewRequest;
+  try {
+    const report = await api(`telemetry?days=${days}`);
+    if (request !== overviewRequest) return;
+    overviewReport = report;
+    overviewError = false;
+  } catch {
+    if (request !== overviewRequest) return;
+    overviewError = true;
+  }
+  if (currentPage() === "overview") render(false);
 }
 function providerPage() {
   return pageHead("Providers","Connect the cloud and model accounts your workspace uses.",'<a class="button" href="#guide">Connection guide</a>') +
@@ -61,12 +97,74 @@ function guide() {
     `<div class="guide">${Object.values(providers).map(p=>`<section class="card"><h2>${p.name}</h2><p>Use a ${p.credential} and provide the ${p.fields.map(f=>f[1].toLowerCase()).join(", ")}.</p><small>${p.metered?"Connection testing sends a short prompt and may incur charges.":"Connection testing checks API access. Run a prompt to verify access to the selected model."}</small></section>`).join("")}
     <section class="card"><h2>Session credentials</h2><p>Credentials stay in server memory and expire after an hour of inactivity or a server restart. Disconnect a provider to remove its credential immediately.</p></section></div>`;
 }
-const views = {overview,providers:providerPage,playground,activity:activityPage,guide};
-let chartResize;
-function render() {
-  chartResize?.disconnect();
+function requestPage() {
+  const options = Object.entries(providers).map(([id, provider]) =>
+    `<option value="${id}" ${filters.provider === id ? "selected" : ""}>${provider.name}</option>`).join("");
+  return pageHead("Request log", "Inspect Playground requests, provider errors, and reported token usage.") +
+    `<section class="card">
+      <form id="request-filters" class="request-filters">
+        <div><label for="request-days">Date range</label><select name="days" id="request-days"><option value="7">7 days</option><option value="30">30 days</option></select></div>
+        <div><label for="request-provider">Provider</label><select name="provider" id="request-provider"><option value="">All providers</option>${options}</select></div>
+        <div><label for="request-outcome">Outcome</label><select name="outcome" id="request-outcome"><option value="">All outcomes</option><option value="success">Success</option><option value="error">Error</option></select></div>
+        <div><label for="request-model">Model</label><input name="model" id="request-model" maxlength="250" placeholder="Search model IDs"></div>
+        <button class="button primary">Apply filters</button>
+      </form>
+      <p id="request-status" role="status"></p>
+      <div class="request-table" id="request-results"></div>
+      <button type="button" class="button" id="more-requests" hidden>Load older requests</button>
+    </section>`;
+}
+async function loadRequests(form, before) {
+  const status = main.querySelector("#request-status");
+  const results = main.querySelector("#request-results");
+  const more = main.querySelector("#more-requests");
+  if (!before) {
+    results.replaceChildren();
+    Object.assign(filters, Object.fromEntries(new FormData(form)));
+  }
+  const query = new URLSearchParams(filters);
+  if (before) query.set("before", before);
+  for (const control of form.elements) control.disabled = true;
+  more.hidden = true;
+  status.textContent = "Loading requests…";
+  try {
+    const report = await api(`telemetry?${query}`);
+    if (!report.requests.length && !before) {
+      status.textContent = "No requests match these filters.";
+      return;
+    }
+    if (!before) results.innerHTML = '<table><thead><tr><th>Time</th><th>Provider / model</th><th>Outcome</th><th>Latency</th><th>Input tokens</th><th>Output tokens</th><th>Est. cost</th></tr></thead><tbody></tbody></table>';
+    const body = results.querySelector("tbody");
+    for (const row of report.requests) {
+      const cells = [
+        new Date(row.timestamp).toLocaleString(),
+        `${providers[row.provider].name} / ${row.model}`,
+        row.outcome === "success" ? "Success" : row.upstream_status ? `Error · HTTP ${row.upstream_status}` : "Error",
+        `${number.format(row.latency_ms)} ms`,
+        row.input_tokens === null ? "—" : number.format(row.input_tokens),
+        row.output_tokens === null ? "—" : number.format(row.output_tokens),
+        row.estimated_micros === null ? "—" : usd.format(row.estimated_micros / 1e6),
+      ];
+      const tr = body.insertRow();
+      for (const value of cells) tr.insertCell().textContent = value;
+    }
+    status.textContent = `Showing ${body.rows.length} of ${report.totals.requests} requests`;
+    more.hidden = report.next_before === null;
+    more.onclick = () => loadRequests(form, report.next_before);
+  } catch (error) {
+    status.textContent = error.message;
+    more.hidden = !before;
+  } finally {
+    for (const control of form.elements) control.disabled = false;
+  }
+}
+const views = {overview,providers:providerPage,playground,activity:activityPage,requests:requestPage,guide};
+function currentPage() {
   const route = location.hash.slice(1);
-  const page = Object.hasOwn(views, route) ? route : "overview";
+  return Object.hasOwn(views, route) ? route : "overview";
+}
+function render(refresh = true) {
+  const page = currentPage();
   document.querySelector("#breadcrumb").textContent = sections[page];
   document.querySelectorAll("[data-nav]").forEach(a=>{
     a.classList.toggle("active",a.dataset.nav===page);
@@ -74,11 +172,25 @@ function render() {
     else a.removeAttribute("aria-current");
   });
   main.innerHTML = views[page]();
-  const canvas=main.querySelector("canvas");
-  if(canvas) {
-    chartResize=new ResizeObserver(()=>drawChart(canvas));
-    chartResize.observe(canvas);
-    main.querySelector("#range").onchange=event=>{ days=Number(event.target.value); render(); main.querySelector("#range").focus(); };
+  const range = main.querySelector("#range");
+  if (range) {
+    range.onchange = () => {
+      days = Number(range.value);
+      overviewReport = undefined;
+      overviewError = false;
+      render();
+      main.querySelector("#range").focus();
+    };
+    if (refresh) loadOverview();
+  }
+  const requestForm = main.querySelector("#request-filters");
+  if (requestForm) {
+    for (const [key, value] of Object.entries(filters)) requestForm.elements[key].value = value;
+    requestForm.onsubmit = event => {
+      event.preventDefault();
+      loadRequests(requestForm);
+    };
+    loadRequests(requestForm);
   }
   const runForm=main.querySelector("#run-form");
   if(runForm) {
@@ -88,43 +200,10 @@ function render() {
     runForm.onsubmit=run;
   }
 }
-function drawChart(canvas) {
-  const w=canvas.clientWidth,h=canvas.clientHeight,scale=devicePixelRatio;
-  canvas.width=w*scale; canvas.height=h*scale;
-  const c=canvas.getContext("2d");
-  c.scale(scale,scale);
-  const x=39,right=w-8,top=12,bottom=h-24;
-  if(right<=x) return;
-  c.font="12px system-ui, sans-serif";
-  c.fillStyle="#647087";
-  c.strokeStyle="#e9ebf3";
-  for(let i=0;i<5;i++) {
-    const y=top+(bottom-top)*i/4;
-    c.beginPath(); c.moveTo(x,y); c.lineTo(right,y); c.stroke();
-    c.fillText(i===4?"0":`${4-i}k`,3,y+4);
-  }
-  const values=days===7?[1.1,1.38,1.27,2.04,1.84,2.63,2.38,2.96,2.67,3.47,3.18,3.77,3.64]:[.9,1.21,1.12,1.7,1.8,2.05,1.81,2.62,2.35,2.72,3.39,3.2,3.8];
-  const points=values.map((value,i)=>[x+(right-x)*i/(values.length-1),bottom-value*(bottom-top)/4]);
-  const line=new Path2D();
-  line.moveTo(...points[0]);
-  points.slice(1).forEach(([a,b],i)=>{
-    const [px,py]=points[i], mid=(px+a)/2;
-    line.bezierCurveTo(mid,py,mid,b,a,b);
-  });
-  const area=new Path2D(line);
-  area.lineTo(right,bottom); area.lineTo(x,bottom); area.closePath();
-  const fill=c.createLinearGradient(0,top,0,bottom);
-  fill.addColorStop(0,"#7657f055"); fill.addColorStop(1,"#7657f009");
-  c.fillStyle=fill; c.fill(area);
-  c.strokeStyle="#6546e9"; c.lineWidth=2.5; c.stroke(line);
-  c.fillStyle="#647087";
-  const labels=days===7?["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]:["Day 1","Day 5","Day 10","Day 15","Day 20","Day 25","Day 30"];
-  labels.forEach((label,i)=>c.fillText(label,Math.min(right-c.measureText(label).width,x+(right-x)*i/6-8),h-4));
-}
 async function api(action,body) {
   const response=await fetch(`/api/${action}`,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{});
   const data=await response.json();
-  if(!response.ok) throw new Error(data.error || "Request failed.");
+  if(!response.ok) throw new Error([data.error || "Request failed.", data.telemetry_warning].filter(Boolean).join(" "));
   return data;
 }
 function record(title) {
@@ -175,12 +254,13 @@ async function run(event) {
   submit.disabled=true;
   try {
     const output=await api("run",values);
-    result.textContent=output.text;
+    result.textContent=[output.text, output.telemetry_warning].filter(Boolean).join("\n\n");
     record(`Prompt completed · ${providers[values.provider].name}`);
   } catch(error) {
     result.textContent=error.message;
     record(`Prompt failed · ${providers[values.provider].name}`);
   } finally {
+    if (currentPage() === "overview") loadOverview();
     submit.disabled=false;
   }
 }
@@ -193,6 +273,9 @@ dialog.querySelector(".close").onclick=()=>dialog.close();
 dialog.addEventListener("cancel",event=>{if(form.querySelector('[type="submit"]').disabled) event.preventDefault();});
 dialog.addEventListener("close",()=>form.reset());
 document.querySelector("#disconnect").onclick=()=>changeConnection("disconnect",{});
-window.addEventListener("hashchange",render);
+window.addEventListener("hashchange",()=>render());
 render();
-api("connections").then(data=>{connections=data.connections;render();}).catch(()=>{});
+api("connections").then(data=>{
+  connections=data.connections;
+  if (currentPage() !== "requests") render(false);
+}).catch(()=>{});
