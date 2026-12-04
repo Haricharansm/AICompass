@@ -5,7 +5,7 @@ const providers = {
   anthropic: {name:"Anthropic", service:"Claude API", logo:"A", color:"#923e29", bg:"#fbe9e0", description:"Run Claude models using your Anthropic API account.", fields:[["model","Claude model ID","Enter your Claude model ID"]], credential:"Anthropic API key"},
   openai: {name:"OpenAI", service:"OpenAI API", logo:"◎", color:"#11644e", bg:"#e0f4ee", description:"Run models directly through the OpenAI Responses API.", fields:[["model","OpenAI model ID","Enter your OpenAI model ID"]], credential:"OpenAI API key"}
 };
-const sections = {overview:"Overview","get-started":"Get started",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",optimizer:"Optimizer",gateway:"Agents & gateway",guide:"Connection guide"};
+const sections = {overview:"Overview","get-started":"Get started",providers:"Providers",playground:"Playground",activity:"Activity",requests:"Request log",finops:"FinOps",optimizer:"Optimizer",gateway:"Agents & gateway",members:"Members",guide:"Connection guide"};
 let connections = {};
 let activity = [];
 let currentProvider;
@@ -308,7 +308,9 @@ function setupFinops() {
         [row.label || "Unassigned", number.format(row.requests), number.format(row.priced), estimate(row.estimated_micros)]),
         "No requests recorded for this month.");
       const names = {on_track:"On track",near:"Near limit",over:"Limit reached",incomplete:"Pricing incomplete"};
-      spendTable(budgetResults, ["Scope", "Limit", "Est. spend", "Priced", "Status", "Actions"], report.budgets.map(row => {
+      const budgetColumns = ["Scope", "Limit", "Est. spend", "Priced", "Status"];
+      if (!analystMode()) budgetColumns.push("Actions");
+      spendTable(budgetResults, budgetColumns, report.budgets.map(row => {
         const remove = document.createElement("button");
         remove.type = "button";
         remove.className = "button";
@@ -316,8 +318,10 @@ function setupFinops() {
         remove.textContent = "Remove";
         remove.setAttribute("aria-label", `Remove budget for ${scope}`);
         remove.onclick = () => saveBudget({dimension:row.dimension,label:row.label,limit_cents:null}, "Budget removed.");
-        return [scope, usd.format(row.limit_cents / 100), estimate(row.estimated_micros),
-          `${row.priced} / ${row.requests}`, names[row.status], remove];
+        const values = [scope, usd.format(row.limit_cents / 100), estimate(row.estimated_micros),
+          `${row.priced} / ${row.requests}`, names[row.status]];
+        if (!analystMode()) values.push(remove);
+        return values;
       }), "No monthly budgets configured.");
       spendTable(anomalyResults, ["UTC date", "Est. spend", "Baseline average", "Baseline days"],
         report.anomalies.map(row => [row.date, estimate(row.estimated_micros), estimate(row.baseline_micros), row.baseline_days]),
@@ -377,12 +381,15 @@ function setupFinops() {
   };
   refresh();
 }
-const views = {overview,"get-started":getStarted,"demo-requests":()=>requestPage(true),providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,optimizer:optimizerPage,gateway:gatewayPage,guide};
+const views = {overview,"get-started":getStarted,"demo-requests":()=>requestPage(true),providers:providerPage,playground,activity:activityPage,requests:requestPage,finops:finopsPage,optimizer:optimizerPage,gateway:gatewayPage,members:membersPage,guide};
 function currentPage() {
   const route = location.hash.slice(1);
+  if (analystMode()) return ["requests", "demo-requests", "finops"].includes(route) ? route : "requests";
+  if (route === "members" && workspaceAccess?.member?.role !== "owner") return "overview";
   return Object.hasOwn(views, route) ? route : "overview";
 }
 function render(refresh = true) {
+  if (!workspaceAccess || (workspaceAccess.enabled && !workspaceAccess.member)) return;
   const page = currentPage();
   document.querySelector("#breadcrumb").textContent = page === "demo-requests" ? "Test requests" : sections[page];
   document.querySelectorAll("[data-nav]").forEach(a=>{
@@ -416,6 +423,7 @@ function render(refresh = true) {
   if (page === "finops") setupFinops();
   if (page === "optimizer") setupOptimizer();
   if (page === "gateway") setupGateway();
+  if (page === "members") setupMembers();
   const runForm=main.querySelector("#run-form");
   if(runForm) {
     for (const [key, value] of Object.entries(runLabels)) runForm.elements[key].value = value;
@@ -430,6 +438,10 @@ async function api(action,body) {
   const data=await response.json();
   if(!response.ok) {
     const error = new Error([data.error || "Request failed.", data.telemetry_warning].filter(Boolean).join(" "));
+    error.status = response.status;
+    if (response.status === 401 && workspaceAccess?.member && !action.startsWith("account/")) {
+      void initializeAccess();
+    }
     error.measurement = data.measurement;
     throw error;
   }
@@ -523,8 +535,5 @@ dialog.addEventListener("cancel",event=>{if(form.querySelector('[type="submit"]'
 dialog.addEventListener("close",()=>form.reset());
 document.querySelector("#disconnect").onclick=()=>changeConnection("disconnect",{});
 window.addEventListener("hashchange",()=>render());
-render();
-api("connections").then(data=>{
-  connections=data.connections;
-  if (["overview", "providers", "playground", "optimizer", "get-started"].includes(currentPage())) render(false);
-}).catch(()=>{});
+document.querySelector("#account-signout").onclick = signout;
+initializeAccess();

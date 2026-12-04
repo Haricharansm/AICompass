@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from accounts import AccessError, Accounts, SESSION_SECONDS
 from gateway import Gateway, GatewayDenied
 from finops import MONTH_PATTERN, parse_invoices
 from recommendations import rank_evidence
@@ -110,6 +111,8 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, "new_session", None):
             secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
             self.send_header("Set-Cookie", f"relay={self.new_session}; Path=/; HttpOnly; SameSite=Strict{secure}")
+        for cookie in getattr(self, "account_cookies", ()):
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(data)
@@ -117,19 +120,50 @@ class Handler(BaseHTTPRequestHandler):
     def json(self, status, data):
         self.send(status, json.dumps(data).encode())
 
-    def session(self):
+    def cookie(self, name):
         cookie = SimpleCookie(self.headers.get("Cookie", ""))
-        sid = cookie["relay"].value if "relay" in cookie else None
+        return cookie[name].value if name in cookie else None
+
+    def access(self):
+        accounts = getattr(self.server, "accounts", None)
+        return accounts.state(self.cookie("relay_auth")) if accounts else {
+            "enabled": False, "setup_required": False, "member": None
+        }
+
+    def require_access(self, owner=False):
+        state = self.access()
+        if state["enabled"]:
+            member = state["member"]
+            if not member:
+                raise AccessError(401, "Sign in to the workspace.")
+            if owner and member["role"] != "owner":
+                raise AccessError(403, "Workspace owner access is required.")
+        return state
+
+    def set_account_cookie(self, token=None):
+        # Discard any provider credentials held by this browser before login changes.
+        with SESSION_LOCK:
+            SESSIONS.pop((self.cookie("relay_auth"), self.cookie("relay")), None)
+        self.account_cookies = [
+            f"relay_auth={token or ''}; Max-Age={SESSION_SECONDS if token else 0}; Path=/; HttpOnly; SameSite=Strict",
+            "relay=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict",
+        ]
+
+    def session(self):
+        sid = self.cookie("relay")
+        token = self.cookie("relay_auth") if self.access()["enabled"] else None
+        key = (token, sid)
         now = time.monotonic()
         # Reuse the session only while its browser has been active within the past hour.
         with SESSION_LOCK:
             for expired, (last_seen, _) in list(SESSIONS.items()):
                 if now - last_seen > 3600:
                     SESSIONS.pop(expired, None)
-            if sid not in SESSIONS:
-                sid = self.new_session = secrets.token_urlsafe(32)
-            _, stored = SESSIONS.get(sid, (now, {}))
-            SESSIONS[sid] = (now, stored)
+            if key not in SESSIONS:
+                self.new_session = secrets.token_urlsafe(32)
+                key = (token, self.new_session)
+            _, stored = SESSIONS.get(key, (now, {}))
+            SESSIONS[key] = (now, stored)
             return stored
 
     def local_host(self):
@@ -140,6 +174,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_host():
             return self.json(403, {"error": "Open the console using localhost or 127.0.0.1."})
         url = urlsplit(self.path)
+        if url.path.startswith("/api/"):
+            try:
+                if url.path == "/api/account":
+                    return self.json(200, self.access())
+                state = self.require_access(owner=url.path in {"/api/gateway", "/api/connections", "/api/members"})
+                if url.path == "/api/members":
+                    if not state["enabled"]:
+                        raise AccessError(403, "Enable workspace accounts before managing members.")
+                    return self.json(200, {"members":self.server.accounts.members()})
+            except AccessError as error:
+                return self.json(error.status, {"error":str(error)})
+            except sqlite3.Error:
+                return self.json(503, {"error":"Workspace accounts are unavailable."})
         if url.path == "/api/gateway":
             try:
                 return self.json(200, self.server.gateway.inventory())
@@ -181,7 +228,8 @@ class Handler(BaseHTTPRequestHandler):
         files = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
                  "/app.js": ("app.js", "text/javascript"),
                  "/optimizer.js": ("optimizer.js", "text/javascript"),
-                 "/governance.js": ("governance.js", "text/javascript")}
+                 "/governance.js": ("governance.js", "text/javascript"),
+                 "/accounts.js": ("accounts.js", "text/javascript")}
         if self.path not in files:
             return self.json(404, {"error": "Page not found."})
         name, kind = files[self.path]
@@ -195,7 +243,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, {"error": "Request origin rejected."})
         if self.path not in {"/api/connect", "/api/disconnect", "/api/run", "/api/budgets", "/api/invoices",
                              "/api/recommendations/rank", "/api/recommendations/approve", "/api/demo",
-                             "/api/agents/register", "/api/agents/key", "/api/gateway/run"}:
+                             "/api/agents/register", "/api/agents/key", "/api/gateway/run",
+                             "/api/account/setup", "/api/account/signin", "/api/account/signout",
+                             "/api/members/add", "/api/members/disable"}:
             return self.json(404, {"error": "Endpoint not found."})
         if self.headers.get_content_type() != "application/json" or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
             return self.json(403, {"error": "Request origin rejected."})
@@ -206,6 +256,14 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Invalid request.")
+            if self.path.startswith("/api/account/"):
+                return self.account_action(data)
+            if self.path != "/api/gateway/run":
+                state = self.require_access(owner=True)
+                if self.path.startswith("/api/members/"):
+                    if not state["enabled"]:
+                        raise AccessError(403, "Enable workspace accounts before managing members.")
+                    return self.member_action(data)
             if self.path == "/api/agents/register":
                 name, owner = cost_label(data.get("name", "")), cost_label(data.get("owner", ""))
                 route = data.get("route")
@@ -273,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
                 labels = {field: cost_label(data.get(field, "")) for field in DIMENSIONS}
                 return self.run_model(provider, config, prompt, labels)
             return self.json(200, result)
-        except GatewayDenied as error:
+        except (GatewayDenied, AccessError) as error:
             return self.json(error.status, {"error": str(error)})
         except sqlite3.Error:
             return self.json(503, {"error": "Could not save or load the local data."})
@@ -287,6 +345,39 @@ class Handler(BaseHTTPRequestHandler):
         except (URLError, TimeoutError, OSError):
             return self.json(502, {"error": "Could not reach the provider. Try again."})
 
+
+    def account_action(self, data):
+        accounts = getattr(self.server, "accounts", None)
+        if not accounts or not self.access()["enabled"]:
+            raise AccessError(403, "Workspace accounts are disabled.")
+        previous = self.cookie("relay_auth")
+        if self.path == "/api/account/signout":
+            accounts.signout(previous)
+            self.set_account_cookie()
+            return self.json(200, {})
+        if self.path == "/api/account/setup":
+            name = cost_label(data.get("name", ""))
+            if not name:
+                raise ValueError("Enter your name.")
+            token = accounts.create(name, data.get("email"), data.get("password"), "owner", first=True)
+        else:
+            token = accounts.signin(data.get("email"), data.get("password"))
+        accounts.signout(previous)
+        self.set_account_cookie(token)
+        return self.json(200, {})
+
+    def member_action(self, data):
+        if self.path == "/api/members/add":
+            name = cost_label(data.get("name", ""))
+            if not name:
+                raise ValueError("Enter the analyst name.")
+            self.server.accounts.create(name, data.get("email"), data.get("password"), "analyst")
+        else:
+            member_id = data.get("id")
+            if type(member_id) is not int or not 0 < member_id < 2**53:
+                raise ValueError("Invalid member ID.")
+            self.server.accounts.disable_analyst(member_id)
+        return self.json(200, {})
 
     def change_budget(self, data):
         dimension = data.get("dimension")
@@ -362,9 +453,11 @@ if __name__ == "__main__":
         telemetry = Telemetry(os.environ.get("RELAYPLANE_DB", ROOT / "data" / "telemetry.sqlite3"),
                               os.environ.get("RELAYPLANE_PRICES"))
         gateway = Gateway(telemetry.path, os.environ.get("RELAYPLANE_GATEWAY_ROUTES"), PROVIDERS)
+        accounts = Accounts(telemetry.path, os.environ.get("RELAYPLANE_REQUIRE_SIGNIN") == "1")
     except (OSError, ValueError, sqlite3.Error) as error:
         raise SystemExit(f"Unable to initialize telemetry: {error}") from None
     with ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PORT", "3000"))), Handler) as server:
+        server.accounts = accounts
         server.telemetry = telemetry
         server.gateway = gateway
         print(f"Relayplane is running at http://127.0.0.1:{server.server_port}", flush=True)

@@ -52,3 +52,13 @@ dialog{border:1px solid var(--border);border-radius:16px;padding:24px;width:min(
 .sidebar-bottom{flex-shrink:0}
 #agent-key-card{margin-top:14px}
 #agent-issued-key{font-family:monospace}
+
+.shell[hidden],.account-entry[hidden],#member-link[hidden]{display:none}
+.account-entry{min-height:100dvh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at top left,#e8eff9,transparent 65%),var(--bg)}
+.account-card{width:min(100%,460px);border:1px solid var(--border);border-radius:18px;padding:30px;background:white;box-shadow:0 14px 45px #1b315315}
+.account-card h1{font-size:28px}
+.account-card .account-brand{color:var(--ink);margin:0 0 26px}
+.account-card button{margin-top:16px;width:100%}
+.analyst-mode .sidebar nav a:not([data-nav="requests"]):not([data-nav="finops"]),
+.analyst-mode #budget-form,.analyst-mode #invoice-form,.analyst-mode #invoice-form + p,
+.analyst-mode .attribution-fields:has(#invoice-form){display:none}

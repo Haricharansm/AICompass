@@ -171,3 +171,23 @@ Failed provider calls also count. Quota denials return HTTP 429 and appear in
 the gateway audit. FinOps continues to show estimated spend and advisory USD
 budgets. The gateway enforces request-count quotas. The app binds to loopback
 and assumes a trusted local operator for key management.
+
+## Local accounts and roles
+
+To require sign-in on a new workspace, set `RELAYPLANE_REQUIRE_SIGNIN=1`
+before starting the server. In PowerShell, run
+`$env:RELAYPLANE_REQUIRE_SIGNIN = "1"` and then `py -3 .\server.py`.
+Open the local URL and create the first owner account. Once an owner exists,
+the database continues to require sign-in after restarts, even without the
+environment variable.
+
+The owner can use **Members** to create or disable analyst accounts. Analysts
+can read request and FinOps data. Owner access is required for provider
+connections, agent administration, budgets, invoice imports, and recommendation
+changes. Disabling an analyst revokes their existing browser sessions.
+Browser sessions expire after 12 hours and use HTTP-only cookies. Agent API keys
+continue to authenticate gateway requests independently.
+
+Accounts are local to the SQLite workspace. This release does not send email
+invitations or support SSO, SCIM, or password recovery. Keep a backup of the
+database and retain access to the owner password.
